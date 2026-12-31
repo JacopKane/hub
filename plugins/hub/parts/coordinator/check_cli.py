@@ -317,14 +317,15 @@ def verb_to_start(starts, last):
 
 
 def start_runs(starts, session):
-    """Start one restart run for the start entries, as its own process, while no restart or reload runs: a
+    """Start one restart run for the start entries, as its own process, while no restart or reload holds the lock (a
+    run that waits for its calling chat has let it go, and does not count): a
     restart.py reload, or a restart.py run --due that the calling chat stays out of, unless a run entry is for the
     calling chat itself, which the run then stops last. With entries of both verbs, they take turns from check to
     check. A name that two live chats share by now is left out, since --only matches names."""
     if verb_to_start(starts, None) is None:
         return
     restart = loaded("hub_coordinator_check_restart", RESTART_SCRIPT)
-    if restart.running_now():
+    if restart.lock_holder():  # not a run that waits for its calling chat, which lets a second run in
         return
     verb = verb_to_start(starts, restart.running_verb())
     wanted = [entry["name"] for entry in starts if entry.get("verb") == verb]

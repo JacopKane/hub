@@ -8,6 +8,7 @@ changed inside the chat with /model is not replaced by its launch model.
 """
 import json
 import os
+import time
 
 import pytest
 
@@ -198,15 +199,21 @@ def test_a_switch_reaches_a_calling_chat_named_by_only_with_auto_a_1m_model_and_
         for name in ("DOCS", "WEB"):
             world.answer(name, "ready")
         hub_pid = world.record("HUB")["pid"]
+    with and_("the Claude Code upgrade will wait until the test lets it go"):
+        hangs = os.path.join(world.chats, "update-hangs")
+        open(hangs, "w").close()
     with when("HUB runs a switch to opus[1m] at max effort in auto mode with an upgrade, names itself with --only, "
-              "and the run has stopped DOCS and waits on busy WEB"):
-        # with an upgrade every chat stays down until all are stopped, so DOCS can be resumed by hand first
+              "and the run has stopped DOCS, left busy WEB for later, and upgrades"):
+        # DOCS stays down while the upgrade hangs, so it can be resumed by hand first
+        started = time.time()
         begun = world.begin("--only", "DOCS,WEB,HUB", "--model", "opus[1m]", "--effort", "max", "--auto",
                             "--upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.5")
-        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+        wait_for(lambda: [line for line in world.events(started) if line["event"] == "upgrade"], "the upgrade")
+        assert "WEB: waiting, busy" in run_log(begun)
     with and_("the user resumes DOCS by hand on its old flags, exits HUB by hand and closes HUB's tab"):
         world.type("DOCS", f"cd {world.home.work} && claude --resume {SESSIONS['DOCS']} -n DOCS")
         wait_for(lambda: "DOCS: back, resumed by hand" in run_log(begun), "the run to see DOCS back")
+        os.unlink(hangs)
         world.type("HUB", "/exit")
         wait_for(lambda: not world.row("HUB"), "HUB to exit")
         world.close_tab("HUB")

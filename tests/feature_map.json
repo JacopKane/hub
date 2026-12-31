@@ -173,6 +173,7 @@
 "tests/test_restart_force.py": ["restart"],
 "tests/test_restart_gap_steps.py": ["restart"],
 "tests/test_restart_leftover_entry.py": ["restart"],
+"tests/test_restart_ready_wait.py": ["restart"],
 "tests/test_restart_resume.py": ["restart"],
 "tests/test_restart_switch.py": ["restart"],
 "tests/test_resume_first.py": ["coordinator"],

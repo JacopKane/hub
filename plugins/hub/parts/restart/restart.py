@@ -186,6 +186,7 @@ HUB_RESTART_RECHECK, HUB_RESTART_CLOSE_WAIT, HUB_RESTART_LISTING_WAIT.
 """
 import argparse
 import fcntl
+import functools
 import glob
 import importlib.util
 import json
@@ -196,6 +197,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
@@ -247,6 +249,7 @@ def load_due_restart():
 
 ANSWERS = restart_answers.FOLDER
 PENDING = os.path.join(FOLDER, "pending")  # the calling chat a run waits for, and when its turn last ended
+WAITING = os.path.join(FOLDER, "waiting")  # the runs that let their lock go and still wait for their calling chat
 KEPT_OPTIONS = os.path.join(FOLDER, "kept-options")  # the options saved for each chat whose entry a shutdown removed
 
 
@@ -259,6 +262,7 @@ def timing(name, default):
 
 POLL = timing("HUB_RESTART_POLL", 2)
 EXIT_WAIT = timing("HUB_RESTART_EXIT_WAIT", 60)
+FIRST_TRY = timing("HUB_RESTART_FIRST_TRY", 60)  # a chat not ready by then is tried again after the others
 RESUME_WAIT = timing("HUB_RESTART_RESUME_WAIT", 90)
 LISTING_WAIT = timing("HUB_RESTART_LISTING_WAIT", 10)  # how long a failed chat listing is asked again, at the start and before a resume
 RETURN_WAIT = 10  # how long a Return that failed may still arrive, since a stalled terminal keeps it in its queue
@@ -303,6 +307,7 @@ NO_SAVED_PATH = "hub does not know where this chat's saved file is, so it leaves
 CALLER_NOT_SELECTED = "the calling chat, not selected"
 CALLER_OUT_OF_SWITCH = "the calling chat, left out of a model switch unless --only names it"
 NOT_SELECTED = "not selected"
+OTHER_RUN_WAITS = "another restart waits to stop it at the end of its turn"
 CALLER_CHOSE = (CALLER_NOT_SELECTED, CALLER_OUT_OF_SWITCH, NOT_SELECTED)
 TAB_GONE = "nothing was typed because its tab is gone"
 UNREAD_TAB = "nothing was typed because the programs in its tab could not be read"
@@ -471,6 +476,33 @@ def call(args, timeout=60, **options):
     return done.returncode, done.stdout + done.stderr
 
 
+def call_watching(args, watch, timeout=60, **options):
+    """call(), but watch() runs about every POLL seconds while the program runs. A failed watch() is only logged,
+    so the program always runs to its end."""
+    with tempfile.TemporaryFile("w+") as output:
+        try:
+            process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT, text=True,
+                                       stdin=subprocess.DEVNULL, **options)
+        except FileNotFoundError:
+            return 127, ""
+        end = time.time() + timeout
+        while True:
+            try:
+                code = process.wait(timeout=POLL)
+                break
+            except subprocess.TimeoutExpired:
+                if time.time() >= end:
+                    process.kill()
+                    process.wait()
+                    return 124, ""
+            try:
+                watch()
+            except Exception as error:
+                log(f"error while the program ran: {error!r}")
+        output.seek(0)
+        return code, output.read()
+
+
 # flags and answers
 
 CHILDREN = ("ask_first", "idle_without_answer", "upgrade", "terminal", "wait_minutes", "force_after_minutes",
@@ -535,18 +567,34 @@ def fresh(answered_at):
 
 def clear_answers(picked=None, started=None):
     """Use up the answers: every one, or with picked only the answers of those sessions. With started, the time the
-    run began, an answer given after it stays, since the run did not use it, such as a hold given while it waited."""
+    run began, an answer given after it stays, since the run did not use it, such as a hold given while it waited.
+    The answer of a calling chat that another run still waits to stop stays too."""
     folder = files.state_path(ANSWERS)
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):
         if picked is not None and name.removesuffix(".json") not in picked:
             continue
+        if restart_answers.waits_to_stop(name.removesuffix(".json")):
+            continue  # another run still waits to stop this calling chat, and goes by its answer
         if started is not None and given_after(os.path.join(folder, name), started):
             continue
         try:
             os.unlink(os.path.join(folder, name))
         except OSError:
             pass
+
+
+def use_up_readies_taken_in(rows):
+    """A ready the run took in while it waited, and then stopped the chat by, is used up like one the plan counted.
+    One the chat gave after that stays."""
+    for row in rows:
+        path = restart_answers.path_for(row["session"]) if row.get("ready_taken_in") else None
+        answer = restart_answers.read_if_good(path) if path else None
+        if isinstance(answer, dict) and answer.get("time") == row["ready_taken_in"]:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
 def given_after(path, moment):
@@ -734,6 +782,25 @@ def turn_over(screen, command="/exit"):
     return bool(JOBS.search(footer)) and FOOTER_END in footer and "esc to interrupt" not in footer
 
 
+def footer_jobs(screen):
+    """How much background work the footer counts, such as 3 for "2 shells · 1 monitor", and 0 when it counts none."""
+    footer = [line for line in tail(screen, 3) if JOBS.search(line)]
+    return sum(int(number) for found in JOBS.finditer(footer[-1]) for number in re.findall(r"\d+", found[0])) \
+        if footer else 0
+
+
+def own_footer_jobs(session):
+    """What the footer of the chat this runs in counts now, or None when its screen can not be read, such as for a
+    background chat or a terminal hub can not look into."""
+    try:
+        kinds = kinds_for(flag_values(os.getcwd()).get(f"{PART}.terminal"))
+        screen = terminal.screen(terminal.locate(sessions.record(session), os.environ.get("HUB_TMUX_SERVER") or None,
+                                                 kinds))
+    except Exception:  # noqa: BLE001 - a screen that can not be read must not stop the answer
+        return None
+    return footer_jobs(screen) if (screen or "").strip() else None
+
+
 def jobs_named(screen):
     """The footer's words about the background work, such as "2 shells still running"."""
     parts = [part.strip() for line in tail(screen, 3) for part in line.split("·")]
@@ -812,13 +879,12 @@ def mark_pending(session, started):
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):
         data = files.read_json(os.path.join(folder, name)) if name.endswith(".json") else None
-        if name.endswith(".json") and not (isinstance(data, dict) and isinstance(data.get("pid"), int)
-                                           and runs(data["pid"])):
+        if name.endswith(".json") and not (isinstance(data, dict) and same_run(data.get("pid"), data.get("start"))):
             remove(os.path.join(folder, name))
             remove(os.path.join(folder, name[:-5] + ".turn_end"))
     remove(pending_path(session, ".turn_end"))
     files.write_json(pending_path(session, ".json"),
-                     {"pid": os.getpid(), "session": session, "started": started})
+                     {"pid": os.getpid(), "start": own_start(), "session": session, "started": started})
 
 
 def clear_pending(session):
@@ -1172,17 +1238,23 @@ def open_task_sessions():
 
 
 def running_jobs(session):
-    """The ids of the shells, monitors and agents the chat runs now, from the task list. None while it is off."""
+    """The ids of the shells, monitors and agents the chat runs now, from the task list. None while it is off, so
+    a ready given then names no jobs and is not read as one given while the chat ran none."""
+    if not task_list_runs():
+        return None
     return sorted(task["id"] for task in listed_tasks()
                   if task.get("kind") in JOB_KINDS and task.get("state") == "running" and isinstance(task.get("id"), str)
                   and isinstance(task.get("owner"), dict) and task["owner"].get("session") == session)
 
 
+def task_list_runs():
+    return bool((resolve.current()["tools"]["claude_code"]["flags"].get("task_list") or {}).get("runs"))
+
+
 def listed_tasks():
     """Every task on the task list, none while it is off. A task file that can not be read raises OSError or
     ValueError."""
-    flags = resolve.current()["tools"]["claude_code"]["flags"]
-    if not (flags.get("task_list") or {}).get("runs"):
+    if not task_list_runs():
         return []
     folder = tasks.Store(files.state_path("task_list")).tasks_dir
     try:
@@ -1215,20 +1287,113 @@ def has_timer(session):
     return any(entry["left"] is None and not entry.get("came") for entry in scheduled_prompts.noted_for(session))
 
 
-def timer_words(once, schedule):
+def timer_words(once, schedule, prompt=None):
     kind = "a one-time timer" if once else "a repeating timer"
-    return f"{kind} on the schedule `{schedule}`" if schedule else f"{kind} whose schedule hub did not keep"
+    words = f"{kind} on the schedule `{schedule}`" if schedule else f"{kind} whose schedule hub did not keep"
+    return words + (f' with the prompt "{prompt}"' if prompt is not None else "")
 
 
-def timers_line(session):
-    """The sentence of the resume prompt that names the chat's timers, since a restart does not bring them back. It
-    starts with a space, and is "" when the chat has none. It never raises, so a resume never fails on it."""
+SAVED_CALL = re.compile(
+    rb'"name":\s*"(?:CronCreate|mcp__[^"]*__(?:(?:un)?watch|publish_version|publish_files|edit_version))"')
+WATCH_CALL = re.compile(r"(mcp__.+__)(un)?watch")
+PUBLISH_CALL = re.compile(r"(mcp__.+__)(?:publish_version|publish_files|edit_version)")
+SLUG = re.compile(r"slug\W{1,8}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.IGNORECASE)
+
+
+def own_calls(log_path):
+    """The tool calls the chat made itself, from its log, oldest first, as (name, input). Only CronCreate and an
+    MCP server's watch and unwatch count, and a publish or edit of an artifact, which watches it too, so it counts
+    as a watch call of its server with the artifact's slug. None when hub knows no log for the chat. An OSError
+    goes to the caller."""
+    if not isinstance(log_path, str) or not log_path:
+        return None
+    with open(log_path, "rb") as handle:
+        lines = [read_line(line) for line in handle
+                 if SAVED_CALL.search(line) or (b'"tool_result"' in line and b"slug" in line)]
+    parts = [part for line in lines if isinstance(line, dict)
+             for part in ((line.get("message") or {}).get("content") or []) if isinstance(part, dict)]
+    # a publish of a new artifact gets its slug only in the answer
+    answered = {part.get("tool_use_id"): found[1] for part in parts if part.get("type") == "tool_result"
+                and (found := SLUG.search(result_text(part.get("content"))))}
+    calls = [watch_of(part["name"], part["input"], answered.get(part.get("id"))) for part in parts
+             if part.get("type") == "tool_use" and isinstance(part.get("input"), dict)]
+    return [call for call in calls if call]
+
+
+def result_text(content):
+    """The text of a tool's answer in a log, which is one string or a list of parts."""
+    if isinstance(content, str):
+        return content
+    return "\n".join(part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str)) \
+        if isinstance(content, list) else ""
+
+
+def watch_of(name, tool_input, answered_slug):
+    """(name, input) of a call, where a publish or edit of an artifact reads as its server's watch of the slug. A
+    publish whose slug neither its input nor its answer holds is None."""
+    found = PUBLISH_CALL.fullmatch(name)
+    if not found:
+        return name, tool_input
+    slug = tool_input.get("slug") if isinstance(tool_input.get("slug"), str) and tool_input["slug"] else answered_slug
+    return (found[1] + "watch", {"slug": slug}) if slug else None
+
+
+def read_line(line):
+    """One line of a log, or None for a line that is no JSON, such as the last one while Claude Code writes it."""
     try:
-        words = [timer_words(once, schedule) for once, schedule in scheduled_prompts.timers(session)]
-        if not words:
-            return ""
-        joined = words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
-        return " " + text("resume_timers.md", timers=joined)
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
+def timer_prompts(calls):
+    """The prompts the chat's CronCreate calls set, oldest first."""
+    return [tool_input["prompt"] for name, tool_input in calls
+            if name == "CronCreate" and isinstance(tool_input.get("prompt"), str)]
+
+
+def live_watches(calls):
+    """(tool name, input) of each watch call that no later unwatch call of the same server with the same input
+    undid, in the order the chat set them."""
+    def step(watches, call):
+        found = WATCH_CALL.fullmatch(call[0])
+        if not found:
+            return watches
+        key = (found[1], json.dumps(call[1], sort_keys=True))
+        rest = {each: value for each, value in watches.items() if each != key}
+        return rest if found[2] else {**rest, key: call}
+    return list(functools.reduce(step, calls, {}).values())
+
+
+def watches_line(calls):
+    """The sentence of the resume prompt that names the chat's watches, or "" when it has none."""
+    watches = [f"`{name}` with the input `{json.dumps(tool_input, ensure_ascii=False)}`"
+               for name, tool_input in live_watches(calls)]
+    return text("resume_watches.md", watches=listed(watches)) if watches else ""
+
+
+def calls_of(session, log_path):
+    """own_calls, or [] when they can not be read, which the run's log names. A resume then names each timer without
+    its prompt, and no watch. The path comes from the plan, since a chat's record goes when it exits."""
+    try:
+        return own_calls(log_path) or []
+    except OSError as error:
+        log(f"the log of {session} could not be read for its timers and watches: {error}")
+        return []
+
+
+def timers_line(session, log_path=None):
+    """The sentences of the resume prompt that name the chat's timers, each with its whole prompt when its log holds
+    the call that set it, and its watches, since a restart does not bring them back. It starts with a space, and is
+    "" when the chat has none. It never raises, so a resume never fails on it."""
+    try:
+        calls = calls_of(session, log_path)
+        prompts = scheduled_prompts.prompts_of(session, timer_prompts(calls))
+        words = [timer_words(once, schedule, prompts.get(key))
+                 for key, once, schedule in scheduled_prompts.live_timers(session)]
+        sentences = ([text("resume_timers.md", timers=listed(words))] if words else []) + \
+            [line for line in [watches_line(calls)] if line]
+        return " " + " ".join(sentences) if sentences else ""
     except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentence
         log(f"the timers of {session} could not be read: {error}")
         return ""
@@ -1256,25 +1421,29 @@ def due_time(once, schedule, when, after):
     return after + int(found[1]) * UNIT_SECONDS[found[2]] if found else TIME_NOT_READ
 
 
-def caller_timer_words(note_id, once, schedule, shown, due):
+def caller_timer_words(note_id, once, schedule, shown, due, prompt=None):
     """One timer as the calling chat's resume names it, such as: a one-time timer on the schedule `10 20 25 12 *`,
-    id 5eed0001, whose words start "frost check". The id lets the chat find the whole prompt it set."""
-    words = f"{timer_words(once, schedule)}, id {note_id}"
-    words += f', whose words start "{shown["words"]}"' if shown else ""
+    id 5eed0001, whose words start "frost check". With the whole prompt from the chat's log, that prompt takes the
+    place of the words the dialog showed. Else the id lets the chat find the whole prompt it set."""
+    words = f"{timer_words(once, schedule, prompt)}, id {note_id}"
+    words += f', whose words start "{shown["words"]}"' if shown and prompt is None else ""
     return words + (f", {TIME_NOT_READ}" if due == TIME_NOT_READ else "")
 
 
-def resume_timers(session, stopped, dialog_time, now):
+def resume_timers(session, stopped, dialog_time, now, log_path=None):
     """The calling chat's resume sentences about its timers. Each live timer of its note is named, with its note id,
     and with the words the exit dialog showed when a row matched it. A one-time timer that came due while the chat was
     down gets a resume_timer_passed.md sentence of its own, and the rest go in resume_timers.md, followed by the rows
     the dialog showed that are no timer of the note. When the dialog could not be read, a last sentence says so and
-    asks the chat to check its timers. It starts with a space, is "" when there is nothing to name, and never raises,
-    so a resume never fails on it."""
+    asks the chat to check its timers. Its watches come last. A timer whose call is in the chat's log is named with
+    its whole prompt. It starts with a space, is "" when there is nothing to name, and never raises, so a resume never
+    fails on it."""
     try:
         rows = stopped if isinstance(stopped, list) else []  # a dialog that could not be read matched no timer
         shown = {row["id"]: row for row in rows if "id" in row}
-        named = [(caller_timer_words(note_id, once, schedule, shown.get(note_id), due), due)
+        calls = calls_of(session, log_path)
+        prompts = scheduled_prompts.prompts_of(session, timer_prompts(calls))
+        named = [(caller_timer_words(note_id, once, schedule, shown.get(note_id), due, prompts.get(note_id)), due)
                  for note_id, once, schedule in scheduled_prompts.live_timers(session)
                  for due in [due_time(once, schedule, (shown.get(note_id) or {}).get("when"), dialog_time)]]
         came_due = lambda due: isinstance(due, (int, float)) and due <= now  # noqa: E731
@@ -1284,7 +1453,8 @@ def resume_timers(session, stopped, dialog_time, now):
         listing = waiting + ([named_rows(unknown)] if unknown else [])
         sentences = ([text("resume_timers.md", timers=listed(listing))] if listing else []) + \
             [text("resume_timer_passed.md", words=words) for words in passed] + \
-            ([text("resume_timers_unread.md")] if stopped == EXIT_UNREAD else [])
+            ([text("resume_timers_unread.md")] if stopped == EXIT_UNREAD else []) + \
+            [line for line in [watches_line(calls)] if line]
         return " " + " ".join(sentences) if sentences else ""
     except Exception as error:  # noqa: BLE001 - the chat still comes back, only without the timers sentences
         log(f"the timers of {session} could not be named: {error}")
@@ -1432,7 +1602,7 @@ def plan(options, values, rows):
                  # The folder the chat started in, not the one its shell last moved to. Then its record's and
                  # its listing row's folder. Never one inside the projects folder.
                  "cwd": closed_chats.resume_folder(session, (data or {}).get("cwd"), row.get("cwd")),
-                 "flags": [],
+                 "log": (data or {}).get("transcript_path"), "flags": [],
                  "terminal": "background", "location": None, "background_id": row.get("id") or session[:8]}
         terminal_answered = True  # whether every terminal answered the look for the chat's tab or pane
         if kind == "interactive":
@@ -1460,6 +1630,7 @@ def plan(options, values, rows):
         entry["jobs_may_stop"] = bool(answered and answered.get("jobs_may_stop"))
         entry["answered_at"] = answered.get("time") if answered else None
         entry["answered_jobs"] = answered.get("jobs") if answered else None
+        entry["footer_jobs"] = restart_answers.number(answered.get("footer_jobs")) if answered else None
         entry["planned_at"] = planned_at
         asking = ask_first and not entry["caller"] and not answered
         # Why the chat is asked: "" when it is not looked for, as idle_without_answer does not let the chat go without
@@ -1472,6 +1643,8 @@ def plan(options, values, rows):
             entry["action"], entry["why"] = "leave", CALLER_OUT_OF_SWITCH
         elif selected(entry["name"], skip) or (only and not selected(entry["name"], only)):
             entry["action"], entry["why"] = "leave", NOT_SELECTED
+        elif restart_answers.waits_to_stop(session):  # the plan runs before this run leaves its own mark
+            entry["action"], entry["why"] = "leave", OTHER_RUN_WAITS
         elif kind == "background" and not entry["pid"]:
             entry["action"], entry["why"] = "leave", "it has already ended"
         elif not_saved(data):  # restart or shutdown, asked or not, calling chat included
@@ -2024,6 +2197,7 @@ class Run:
         self.verb = "stopped" if self.shutdown else "restarted"  # for the HELD lines
         self.results = {}
         self.stopped = {}
+        self.lock = None  # the run's lock, which run() hands it
         self.problems = []
         self.upgrade_line = ""
         self.upgraded_from = ""  # the version before this run's upgrade, once there was a newer one
@@ -2081,26 +2255,46 @@ class Run:
         """
         return not self.shutdown and not self.reload and not row.get("shell")
 
+    def newest_answer(self, row):
+        """Take in a ready or hold the chat gave after the one the plan counted, so its newest answer counts while
+        the run waits on it. Returns why a newer hold keeps the chat, else None."""
+        answer = restart_answers.stored(restart_answers.read_if_good).get(row["session"]) or {}
+        given = restart_answers.number(answer.get("time"))
+        kind = "shutdown" if self.shutdown else "restart"
+        if given is None or given <= (row.get("answered_at") or row.get("planned_at") or self.started) or not still_counts(answer) \
+                or not counts_for(answer, kind):
+            return None
+        if answer["answer"] == "hold":
+            return answered_hold(answer)
+        row.update(jobs_may_stop=bool(answer.get("jobs_may_stop")), answered_at=given,
+                   answered_jobs=answer.get("jobs"), footer_jobs=restart_answers.number(answer.get("footer_jobs")),
+                   ready_taken_in=given)
+        log(f"{row['name']}: it answered ready again" + (", and its jobs may stop" if row["jobs_may_stop"] else ""))
+        return None
+
     def check_release(self, row):
-        """A ready with --jobs-may-stop covers the jobs the chat had then. A prompt after it can start another one,
-        so from then on a running job holds the chat. The calling chat gets replies of other chats while the run
+        """A ready with --jobs-may-stop covers the jobs the chat had then. When it names them, only a job started
+        after it takes the release back, since a chat gets replies of other chats all the time. A ready that names
+        no jobs, from an older hub or while the task list was off or could not be read, is taken back by any prompt
+        after it, as that prompt can have started a job. The calling chat gets replies of other chats while the run
         goes on, so for that one only the user's own prompt counts."""
         if not row["jobs_may_stop"] or not row.get("answered_at"):
+            return
+        try:
+            running = running_jobs(row["session"]) if isinstance(row.get("answered_jobs"), list) else None
+        except Exception:  # noqa: BLE001 - a task list that can not be read may hide a new job, so a prompt counts
+            running = None
+        if running is not None:
+            newer = [job for job in running if job not in row["answered_jobs"]]
+            if newer:
+                row["jobs_may_stop"] = False
+                log(f"{row['name']}: it started {', '.join(newer)} after its ready, so a job that runs now may not "
+                    f"stop")
             return
         prompted = (sessions.record(row["session"]) or {}).get("user_prompted" if row["caller"] else "prompted")
         if prompted and prompted > row["answered_at"]:
             row["jobs_may_stop"] = False
             log(f"{row['name']}: it got a new prompt after its ready, so a job that runs now may not stop")
-            return
-        if not isinstance(row.get("answered_jobs"), list):
-            return  # a ready from an older hub, or one given while the task list could not be read, names no jobs
-        try:
-            newer = [job for job in running_jobs(row["session"]) if job not in row["answered_jobs"]]
-        except Exception:  # noqa: BLE001 - a task list that can not be read names no newer job
-            return
-        if newer:
-            row["jobs_may_stop"] = False
-            log(f"{row['name']}: it started {', '.join(newer)} after its ready, so a job that runs now may not stop")
 
     def user_came_back(self, row):
         """Whether the user typed in a chat after its ready, or after the plan when it gave none. A shutdown would
@@ -2132,6 +2326,9 @@ class Run:
 
         A reload stops nothing, so it skips what only a stop could lose: a gone folder, a missing shell and running
         work. A refusal still holds it, so a reload never gets a refused restart done another way."""
+        held = self.newest_answer(row)
+        if held:
+            return held
         self.check_release(row)
         now = self.row_now(row)
         if not now:
@@ -2172,7 +2369,8 @@ class Run:
         if not (screen or "").strip():
             return "its screen could not be read"
         state = screen_state(screen)
-        if state == "typed-text" and not self.reload and not row["jobs_may_stop"] and \
+        released = row["jobs_may_stop"] and not self.unknown_work(row, screen)
+        if state == "typed-text" and not self.reload and not released and \
                 JOBS.search("\n".join(tail(screen, 3))):
             return JOBS_RUN  # typed or grey suggestion text must not hide a running shell
         if state != "typed-text":
@@ -2194,9 +2392,20 @@ class Run:
             return TYPED
         if state == "draft":
             return "it has an unsent feedback draft, and /exit would ask to send or discard it"
-        if state == "jobs" and not self.reload and not row["jobs_may_stop"]:
+        if state == "jobs" and not self.reload and not released:
             return JOBS_RUN
         return None
+
+    @staticmethod
+    def unknown_work(row, screen):
+        """Whether the footer counts more background work than it did when the chat answered ready. The ready
+        released all the work it had then, timers and watches too, so only more is work started after it. A ready
+        that kept no count, such as one from an older hub, counts from the run's first look after it."""
+        shown = footer_jobs(screen)
+        if row.get("footer_jobs") is None:
+            row["footer_jobs"] = shown
+            return False
+        return shown > row["footer_jobs"]
 
     @staticmethod
     def only_released_work(row):
@@ -2210,7 +2419,7 @@ class Run:
         last = None
         while True:
             why = self.why_not_safe(row)
-            if why is None or why == "gone" or why.startswith((*FINAL, CHANGED)) or why in AT_ONCE:
+            if why is None or why == "gone" or self.final(why):
                 return why
             if why != last:
                 log(f"{row['name']}: waiting, {why}")
@@ -2392,21 +2601,29 @@ class Run:
         """Whether the chat's screen can be read and shows its input box."""
         return box_start(tail(terminal.screen(row["location"]))) is not None
 
-    def stop_chat(self, row):
-        """None when the chat exited, else why it was held."""
-        end = time.time() + self.options.wait * 60
+    def stop_chat(self, row, seconds=None):
+        """None when the chat exited, else why it was held. It waits up to seconds, or the full wait, and sets
+        row["timed_out"] when the time ran out on a reason that waiting could still end."""
+        end = time.time() + min(float("inf") if seconds is None else seconds, self.options.wait * 60)
         while True:
             why = self.wait_safe(row, end)
             if why == "gone":
                 return self.exited_by_hand(row)
             if why:
+                row["timed_out"] = time.time() >= end and not self.final(why)
                 return why
             why = self.save_and_check(row)
             if why is None:
                 break
             if time.time() >= end:
+                row["timed_out"] = not self.final(why)
                 return why
         return self.stop_now(row)
+
+    @staticmethod
+    def final(why):
+        """Whether waiting longer can not end this reason to hold a chat."""
+        return why.startswith((*FINAL, CHANGED, ANSWERED_HOLD)) or why in AT_ONCE
 
     def save_and_check(self, row):
         self.save(row)
@@ -2851,9 +3068,9 @@ class Run:
         # timers is "" or starts with a space, since text() drops a file's leading space.
         if row["caller"]:
             timers = resume_timers(row.get("session"), row.get("stopped_timers") or [], self.dialog_time(row),
-                                   time.time())
+                                   time.time(), row.get("log"))
             return text("resume_caller.md", note=note, report=self.path("report.md"), timers=timers)
-        timers = timers_line(row.get("session"))
+        timers = timers_line(row.get("session"), row.get("log"))
         return text("resume.md", time=time.strftime("%H:%M"), note=note, screen=row.get("screen_file", ""),
                     timers=timers)
 
@@ -3145,7 +3362,10 @@ class Run:
                    "formula": ["brew", "upgrade", install.get("name")]}.get(install.get("shape"), ["claude", "update"])
         before = self.version()
         log(f"upgrade: {' '.join(command)} (now {before or 'unreadable'})")
-        code, output = call(command, timeout=900, env=dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP="1"))
+        # The stopped chats stay down until the upgrade ends. Looking at them meanwhile shows a closed tab or a
+        # chat back by hand.
+        code, output = call_watching(command, self.watch_stopped, timeout=900,
+                                     env=dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP="1"))
         files.write_text(self.path("upgrade.log"), output)
         after = self.version()
         log(f"upgrade exit {code}, {before} -> {after}")
@@ -3247,39 +3467,40 @@ class Run:
             if row["action"] not in TO_DO:
                 self.results[self.key(row)] = row["why"]
                 row["held"], row["ended"] = row["why"], time.time()
-        note = ""
+        note, slow, failed = "", [], False
         self.progress("running", "starting")
         try:
-            for row in [row for row in todo if not row["caller"]]:
-                self.progress("running", f"stopping {row['name']}")
-                why = self.stop_chat(row)
-                row["held"], row["ended"] = (None if row.get("by_hand") else why), time.time()
-                if row.get("by_hand"):
-                    continue
-                if why:
-                    self.results[self.key(row)] = f"HELD, not {self.verb}: {why}"
-                    log(f"{row['name']}: held, {why}")
-                elif self.shutdown:
-                    log(f"{row['name']}: stopped, not resumed")
-                    self.results[self.key(row)] = "stopped, not resumed" + self.close_down(row)
-                elif not self.options.upgrade:
-                    self.results[self.key(row)] = self.resume(row, note)
+            # A short first try for each chat, so the chats that stop come back without waiting for a slow one
+            slow = self.stop_each([row for row in todo if not row["caller"]], note, first_try=True)
             if self.options.upgrade:
                 self.progress("running", "upgrading Claude Code")
                 note = self.upgrade()
         except Exception as error:  # every stopped chat must still come back
+            failed = True
             log(f"error: {error!r}" + ("" if self.shutdown else "; resuming every stopped chat"))
             self.problems.append(f"error {type(error).__name__}")
         finally:
-            # Each chat on its own: resume() never raises, and a failed one is named NOT BACK in the report.
-            for row in [row for row in self.stopped.values() if not self.shutdown and not row["caller"]
-                        and not row.get("resume_failed") and not row.get("by_hand") and not runs(row["pid"])]:
-                self.results[self.key(row)] = self.resume(row, note)
+            self.resume_down(note)
+        try:
+            if failed:
+                for row in slow:
+                    self.held(row, row["first_why"])
+            else:
+                self.stop_each(slow, note)  # the full wait for each, and each one that stops comes back at once
+        except Exception as error:
+            log(f"error: {error!r}" + ("" if self.shutdown else "; resuming every stopped chat"))
+            self.problems.append(f"error {type(error).__name__}")
+        finally:
+            self.resume_down(note)
         if self.shutdown:
             self.name_unreported_stops()
             self.stop_late()
         else:
             self.resume_late(note)
+        if any(row["caller"] for row in todo):
+            # The calling chat can take a while to end its turn. A second run may start meanwhile, and its plan
+            # leaves this chat, whose pending mark names this run.
+            self.let_lock_go(waits=True)
         for row in [row for row in todo if row["caller"]]:
             self.stop_caller(row, note)
         self.finish(rows)
@@ -3289,6 +3510,58 @@ class Run:
             # A check's run gives a caller that needs a restart by hand one by-hand line instead, so no notice
             if self.not_ordered() and not (self.due() and isinstance(row["why"], ByHand)):
                 self.held_notice(row, row["why"])  # plan() left the caller for a reason it did not choose
+
+    def let_lock_go(self, waits=False):
+        """Free the lock. With waits the run goes on, so it first leaves its mark in WAITING, which running_now reads."""
+        if self.lock is None:
+            return
+        if waits:
+            files.write_json(waiting_path(os.getpid()), {"pid": os.getpid(), "start": own_start()})
+        release_lock(self.lock)
+        self.lock = None
+        if waits:
+            log("the lock is free, so another restart may start while this one waits for the calling chat")
+
+    def stop_each(self, rows, note, first_try=False):
+        """Stop each chat in turn. A chat that stops comes back at once, unless an upgrade comes first. With
+        first_try, a chat not ready within FIRST_TRY is left for later, and the chats left are returned. Once a
+        chat is down until the upgrade, the next chats get one look and no wait, so the stopped chats come back
+        first."""
+        slow, down = [], False
+        for row in rows:
+            self.progress("running", f"stopping {row['name']}")
+            limit = (0 if down else FIRST_TRY) if first_try else None
+            why = self.stop_chat(row, limit)
+            if row.pop("timed_out", False) and first_try and limit < self.options.wait * 60:
+                row["first_why"] = why
+                log(f"{row['name']}: not ready yet, so it is tried again after the others")
+                slow.append(row)
+                continue
+            row["held"], row["ended"] = (None if row.get("by_hand") else why), time.time()
+            if row.get("by_hand"):
+                continue
+            if why:
+                self.held(row, why)
+            elif self.shutdown:
+                log(f"{row['name']}: stopped, not resumed")
+                self.results[self.key(row)] = "stopped, not resumed" + self.close_down(row)
+            elif not self.options.upgrade or not first_try:
+                self.results[self.key(row)] = self.resume(row, note)
+            else:
+                down = True
+        return slow
+
+    def held(self, row, why):
+        row["held"], row["ended"] = why, time.time()
+        self.results[self.key(row)] = f"HELD, not {self.verb}: {why}"
+        log(f"{row['name']}: held, {why}")
+
+    def resume_down(self, note):
+        """Bring back every chat this run stopped that is down. Each chat on its own: resume() never raises, and a
+        failed one is named NOT BACK in the report."""
+        for row in [row for row in self.stopped.values() if not self.shutdown and not row["caller"]
+                    and not row.get("resume_failed") and not row.get("by_hand") and not runs(row["pid"])]:
+            self.results[self.key(row)] = self.resume(row, note)
 
     def finish(self, rows):
         """The end of a run, also after an error: the leftovers list, the last report and the last progress."""
@@ -3500,7 +3773,7 @@ class Run:
         footer = "\n".join(tail(screen, 3))
         if DRAFT.search(footer) or input_text(screen):
             return False
-        if JOBS.search(footer) and not row["jobs_may_stop"]:
+        if JOBS.search(footer) and not (row["jobs_may_stop"] and not self.unknown_work(row, screen)):
             return False
         # Claude Code 2.1 shows "esc to interrupt" under the input box, and older versions showed it in a
         # spinner line above it. So the check reads the bottom 14 lines, as screen_state does. Those lines can
@@ -3665,7 +3938,14 @@ def detach(log_file):
 
 
 def running_now():
-    """The pid of the restart or shutdown that runs now, or None.
+    """The pid of the restart or shutdown that runs now, or None. A run that waits for its calling chat has let its
+    lock go, so that a second run may start, but it still runs, and a resume or a close must not start a second
+    copy of a chat it will bring back."""
+    return lock_holder() or waiting_run()
+
+
+def lock_holder():
+    """The pid of the run that holds the lock, or None.
 
     A run that was killed leaves its lock behind, and another program can get its pid later. So the run writes its
     start time to lock-start, and a process with another start time is not the run. A lock without one, from an
@@ -3673,14 +3953,36 @@ def running_now():
     """
     lock = files.state_path(os.path.join(FOLDER, "lock"))
     pid = (files.read_text(lock) or "").strip()
-    if not pid.isdigit() or not runs(int(pid)):
+    if not pid.isdigit():
         return None
     wrote = files.read_json(lock + "-start")
-    if isinstance(wrote, dict) and wrote.get("pid") == int(pid) and wrote.get("start"):
-        info = sessions.process_info(int(pid))
-        if info and info["start"] != wrote["start"]:
-            return None
-    return int(pid)
+    started = wrote.get("start") if isinstance(wrote, dict) and wrote.get("pid") == int(pid) else None
+    return int(pid) if same_run(int(pid), started) else None
+
+
+def waiting_run():
+    """The pid of a run that waits for its calling chat after it let its lock go, or None. A mark whose run has
+    ended is removed."""
+    folder = files.state_path(WAITING)
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    for name in (name for name in names if name.endswith(".json")):  # not a mark that is still being written
+        mark = restart_answers.read_if_good(os.path.join(folder, name))
+        pid = mark.get("pid") if isinstance(mark, dict) else None
+        if isinstance(pid, int) and not isinstance(pid, bool) and same_run(pid, mark.get("start")):
+            return pid
+        remove(os.path.join(folder, name))
+    return None
+
+
+same_run = restart_answers.same_run
+
+
+def own_start():
+    return (sessions.process_info(os.getpid()) or {}).get("start")
+
+
+def waiting_path(pid):
+    return files.state_path(os.path.join(WAITING, f"{pid}.json"))
 
 
 def take_lock(folder):
@@ -3692,7 +3994,7 @@ def take_lock(folder):
     descriptor = os.open(os.path.join(folder, "lock"), os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        other = running_now()
+        other = lock_holder()  # not waiting_run(), since a run that waits for its calling chat lets a second one in
         held = bool(other and other != os.getpid())
     except BlockingIOError:
         other, held = running_now(), True
@@ -3706,8 +4008,7 @@ def take_lock(folder):
 def hold_lock(descriptor, verb):
     """Write the pid of the detached run into the lock it holds, and its start time to lock-start."""
     lock = files.state_path(os.path.join(FOLDER, "lock"))
-    files.write_json(lock + "-start", {"pid": os.getpid(), "verb": verb,
-                                       "start": (sessions.process_info(os.getpid()) or {}).get("start")})
+    files.write_json(lock + "-start", {"pid": os.getpid(), "verb": verb, "start": own_start()})
     os.ftruncate(descriptor, 0)
     os.pwrite(descriptor, str(os.getpid()).encode(), 0)
 
@@ -3768,6 +4069,7 @@ def run(options, values, rows):
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     restart = Run(options, run_folder, values)
+    restart.lock = lock
     callers = [row["session"] for row in rows if row["caller"] and row["action"] in TO_DO]
     try:
         # Each chat may be waited on for the full wait, so the mark lasts that long at most.
@@ -3785,7 +4087,9 @@ def run(options, values, rows):
         if not shutdown:
             record_outcomes(rows, due)
         clear_answers(picked, restart.started)  # an answer given while the run went on is kept for the next one
-        release_lock(lock)
+        use_up_readies_taken_in([row for row in rows if not restart.results.get(restart.key(row), "").startswith("HELD")])
+        restart.let_lock_go()
+        remove(waiting_path(os.getpid()))
         log("done")
         # Written last, after the lock is free, so a caller waiting for this file can start the next restart at once.
         files.write_json(restart.path("result.json"), {"results": restart.results})
@@ -3799,8 +4103,8 @@ def run(options, values, rows):
 
 
 def reload_rows(options, values, listed):
-    """The chats a reload looks at: every usable chat of the listing but the coordinator, the calling chat and the
-    chats --only leaves out, each with what why_not_safe reads."""
+    """The chats a reload looks at: every usable chat of the listing but the coordinator, the calling chat, a chat
+    another run waits to stop and the chats --only leaves out, each with what why_not_safe reads."""
     planned_at = time.time()
     flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
     caller = options.caller or own_session()
@@ -3810,7 +4114,8 @@ def reload_rows(options, values, listed):
     chats = [(row, record_of(row)) for row in idle_chats.candidates(listed, mail.coordinator_name(flags),
                                                                    mail.coordinator_sessions(flags, listed))
              if row["sessionId"] != caller and (not only or selected(row["name"], only))]
-    chats = [(row, data) for row, data in chats if not (data or {}).get("coordinator")]
+    chats = [(row, data) for row, data in chats if not (data or {}).get("coordinator")
+             and not restart_answers.waits_to_stop(row["sessionId"])]
     # (location, whether every terminal answered the look), as plan() reads it, so reload_chat holds a chat whose
     # terminal did not answer instead of leaving it to a reload by hand
     looks = [terminal.find(data, server, kinds) if data and row.get("kind") != "background" else (None, True)
@@ -4000,6 +4305,8 @@ def answer(options):
         jobs = running_jobs(session)  # kept, so a job the chat starts later is not covered by this answer
     except Exception:  # noqa: BLE001 - a task list that can not be read must not stop the answer
         jobs = None
+    # The work the footer counts now, so the run holds the chat only when more starts after this answer
+    footer = own_footer_jobs(session) if options.verb == "ready" else None
     # After the job lookup, so the time is when the answer is stored. A run whose plan began during the lookup
     # did not read this answer, and it keeps an answer given after its plan began.
     now = time.time()
@@ -4011,7 +4318,7 @@ def answer(options):
         return 1
     if options.verb == "ready":
         data = {"answer": "ready", "for": options.kind, "jobs_may_stop": options.jobs_may_stop, "jobs": jobs,
-                "time": now}
+                "footer_jobs": footer, "time": now}
     else:
         data = {"answer": "hold", "why": " ".join(options.why).strip(), "jobs": jobs, "time": now} | \
             ({"until": until} if until is not None else {})

@@ -1311,9 +1311,14 @@ def test_a_chat_that_is_down_shows_its_command_at_once_and_one_back_by_hand_is_l
         for name in ("DOCS", "LOBBY", "WEB"):
             world.answer(name, "ready")
         hub_pid = world.record("HUB")["pid"]
-    with when("the restart with an upgrade has stopped DOCS and LOBBY and waits on busy WEB"):
+    with and_("the Claude Code upgrade will wait until the test lets it go"):
+        hangs = os.path.join(world.chats, "update-hangs")
+        open(hangs, "w").close()
+    with when("the restart with an upgrade has stopped DOCS and LOBBY, left busy WEB for later, and upgrades"):
+        started = time.time()
         begun = world.begin("--upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.5")
-        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+        wait_for(lambda: [line for line in world.events(started) if line["event"] == "upgrade"], "the upgrade")
+        assert "WEB: waiting, busy" in run_log(begun)
         assert touched(world, "DOCS") == ["stop"] and touched(world, "LOBBY") == ["stop"]
     with and_("the user closes LOBBY's tab"):
         world.close_tab("LOBBY")
@@ -1325,6 +1330,7 @@ def test_a_chat_that_is_down_shows_its_command_at_once_and_one_back_by_hand_is_l
     with when("the user resumes DOCS by hand in its pane, exits HUB by hand, and then WEB too"):
         world.type("DOCS", f"cd {world.home.work} && claude --resume {SESSIONS['DOCS']} -n DOCS")
         wait_for(lambda: "DOCS: back, resumed by hand" in run_log(begun), "the run to see DOCS back")
+        os.unlink(hangs)
         world.type("HUB", "/exit")
         world.type("WEB", "/exit")
         started, report, results = world.finish(begun)
@@ -1412,7 +1418,8 @@ def test_a_chat_listed_busy_for_work_it_released_is_stopped_only_once_its_turn_i
 
 
 def test_one_failed_tab_lookup_does_not_stop_a_chat_from_being_resumed(world):
-    with given("DOCS runs in an iTerm tab, HUB in tmux calls the restart, and WEB is busy"):
+    with given("DOCS runs in an iTerm tab, HUB in tmux calls the restart, WEB is busy, and the Claude Code upgrade "
+               "will wait until the test lets it go"):
         for name, where in (("DOCS", "iterm"), ("WEB", "tmux"), ("HUB", "tmux")):
             world.start(name, where)
         set_busy(world, "WEB")
@@ -1420,14 +1427,19 @@ def test_one_failed_tab_lookup_does_not_stop_a_chat_from_being_resumed(world):
             world.answer(name, "ready")
         iterm_file = os.path.join(world.tools, "iterm.json")
         listing = open(iterm_file).read()
-    with when("DOCS is stopped, and the next look at iTerm finds nothing, as when osascript fails"):
+        hangs = os.path.join(world.chats, "update-hangs")
+        open(hangs, "w").close()
+    with when("DOCS is stopped, and while the upgrade runs the next look at iTerm finds nothing, as when "
+              "osascript fails"):
+        started = time.time()
         begun = world.begin("--upgrade", "--caller", SESSIONS["HUB"], "--wait", "0.5")
-        wait_for(lambda: "WEB: waiting, busy" in run_log(begun), "the run to wait on WEB")
+        wait_for(lambda: [line for line in world.events(started) if line["event"] == "upgrade"], "the upgrade")
         assert touched(world, "DOCS") == ["stop"]
         open(iterm_file, "w").write("[]")
         wait_for(lambda: "DOCS: its tab was not found this time" in run_log(begun), "the failed lookup")
         open(iterm_file, "w").write(listing)
         world.status("WEB", "idle")
+        os.unlink(hangs)
         started, report, results = world.finish(begun)
     with then("DOCS is still resumed at the end, and was not marked as not back"):
         assert touched(world, "DOCS") == ["stop", "resume"]
@@ -2010,11 +2022,14 @@ def test_a_lock_left_by_a_killed_run_does_not_block_the_next_run_once_its_pid_is
 
 
 def test_a_job_started_for_a_new_prompt_is_not_covered_by_an_earlier_ready(world):
-    with given("WEB and DOCS each have a shell running and answered that it may stop"):
+    with given("the task list is off, and WEB and DOCS each have a shell running and answered that it may stop"):
+        world.home.step("off", "task_list")
         for name in ("WEB", "DOCS"):
             world.status(name, "1 shell", ".footer")
             world.start(name, "tmux")
             world.answer(name, "ready", "--jobs-may-stop")
+    with then("each ready names no jobs, not an empty list, since hub could not see them"):
+        assert [stored_answer(world, name)["jobs"] for name in ("WEB", "DOCS")] == [None, None]
     with and_("WEB then gets a new prompt, which may have started another shell"):
         prompt = prompt_input(world.home, "WEB", prompt="Start the export now.")
         world.home.send("claude_code", "UserPromptSubmit", prompt)
@@ -2056,6 +2071,11 @@ def clock_in(seconds):
 
 def answer_path(world, name):
     return os.path.join(world.home.state, "restart", "answers", SESSIONS[name] + ".json")
+
+
+def stored_answer(world, name):
+    with open(answer_path(world, name)) as handle:
+        return json.load(handle)
 
 
 def change_answer(world, name, change):
