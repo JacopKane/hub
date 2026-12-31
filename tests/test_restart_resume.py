@@ -897,11 +897,14 @@ class Pane:
     """One shell in a private tmux server that the scenario starts and ends."""
 
     def __init__(self, shell, folder):
-        self.server = server_name("e")
+        # One server name per shell. kill-server returns before the old server is gone, so the next shell's
+        # new-session on the same name can reach the dying server and fail with "server exited unexpectedly".
+        self.server = server_name("e" + shell)
         words = [shell, "-f"] if shell == "zsh" else [shell]  # -f: no first-run setup question in a fresh HOME
-        subprocess.run([REAL_TMUX, "-L", self.server, "-f", os.devnull, "new-session", "-d", "-s", "garden",
-                        "-x", "200", "-y", "40", "env", "-i", f"HOME={folder}", "PATH=/usr/bin:/bin", "PS1=$ ",
-                        *words], check=True)
+        started = subprocess.run([REAL_TMUX, "-L", self.server, "-f", os.devnull, "new-session", "-d", "-s", "garden",
+                                  "-x", "200", "-y", "40", "env", "-i", f"HOME={folder}", "PATH=/usr/bin:/bin",
+                                  "PS1=$ ", *words], capture_output=True, text=True)
+        assert started.returncode == 0, f"tmux new-session failed ({started.returncode}): {started.stderr.strip()}"
         self.pane, self.tty = self.tmux("display-message", "-p", "-t", "garden", "#{pane_id} #{pane_tty}").split()
 
     def tmux(self, *words):
