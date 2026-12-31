@@ -11,7 +11,6 @@ import re
 from hub import prompts
 
 PART = "knowledge_only"
-PASTE = re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content\b[^>]*>|\Z)", re.S)
 IMAGE = re.compile(r"\[Image #\d+\]")
 URL = re.compile(r"https?://\S+")
 SPACE = re.compile(r"\s+")
@@ -46,12 +45,12 @@ def shared_only(prompt, markers):
         return False
     if starts_with_marker(prompt, markers):
         return True
-    own = URL.sub(" ", IMAGE.sub(" ", PASTE.sub(" ", prompt)))
+    own = URL.sub(" ", IMAGE.sub(" ", prompts.PASTE.sub(" ", prompt)))
     # ASK_IN_PLACE tries again at each line break, so thousands of blank lines in a row would hold up the prompt
     own = SPACE.sub(lambda space: "\n" if "\n" in space.group() else " ", own)
     if ASK.search(own) or ASK_IN_PLACE.search(own):
         return False
-    pasted = sum(len(match.group(0)) for match in PASTE.finditer(prompt))
+    pasted = sum(len(match.group(0)) for match in prompts.PASTE.finditer(prompt))
     if pasted > PASTED_SHARE * len(prompt.strip()):
         return True
     return bool(IMAGE.search(prompt) or URL.search(prompt)) and len(re.findall(r"\w+", own)) < OWN_WORDS

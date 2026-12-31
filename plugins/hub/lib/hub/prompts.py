@@ -14,6 +14,9 @@ asks from_user, which looks at both.
 
 import re
 
+# A block the user pasted, which Claude Code wraps in these tags. A block cut off before its end tag runs to the end.
+PASTE = re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content\b[^>]*>|\Z)", re.S)
+
 SCHEDULED = "hub_scheduled"  # true in the hook input of a prompt that came from the chat's own schedule
 
 NOT_TYPED = (

@@ -9,7 +9,11 @@ and the lines after it belong to the same answer. When those words hold the name
 not tell where the answer ends, so the message answers none, unless the words are one option's label. Otherwise a
 message that names exactly one row answers it, and a message that names several answers none. A row put off with
 until is answered only by its name until that time. A bare reply such as yes never picks a row. A short reply that
-is the label of one decision's option answers that decision, but an approval's label never does.
+is the label of one decision's option answers that decision, but an approval's label never does. Words that ask a
+question and name none of the row's options ask about the row, so they answer nothing. A line that only copies the
+row's board text, such as its name, its question or its answer line, is left out of that check, so a label quoted
+from the board never counts as picked. A block the user pasted is never read for row names, options or questions,
+so only the words typed around it can answer a row, but an answer keeps the blocks that came with its words.
 
 A step can wait for an answered row. answer_problem says whether that answer lets the step go on. After an approval
 only a clear yes does, typed by the user (the row's typed mark) or recorded by the coordinator. After another
@@ -17,6 +21,8 @@ question a picked option does. A question that asks for a push, a payment or the
 without the flag.
 """
 import re
+
+from . import prompts
 
 MAX_NAME_WORDS = 6
 HEADER_CHARS = 12
@@ -45,12 +51,37 @@ PUBLIC_WORDS = re.compile(
     r"remove|cancel|announce|launch|email|reply|comment|purchase|refund|subscribe|revoke|wipe)\b")
 RECOMMENDED = re.compile(r"(?<!not )\brecommended\b")
 TYPED_BY = "the user's typed message"  # who recorded an answer the user typed in the coordinator chat
+THEN_STEP = r'(?:, then "[^"]*" runs)'  # what the board adds to an answer line for each step that waits for it
+HELD = 0xF0000  # a pasted block is held as one private use character from here between two NULs, with no word
+HELD_MARK = re.compile("\x00([\U000F0000-\U000FFFFD])\x00")
 
 
 def plain(text):
     """Lower case, curly quotes made straight, one space between words, no punctuation at either end."""
     text = str(text).replace("’", "'").replace("‘", "'").lower()
     return " ".join(text.split()).strip(" .,;:!?\"'")
+
+
+def held_out(text):
+    """(the text with each pasted block on its own line as one held mark, the blocks in order)."""
+    blocks = []
+
+    def hold(found):
+        blocks.append(found.group(0))
+        return f"\n\x00{chr(HELD + len(blocks) - 1)}\x00\n"
+    return prompts.PASTE.sub(hold, text), blocks
+
+
+def without_held(text):
+    return HELD_MARK.sub("", text)
+
+
+def put_back(text, blocks):
+    """The text with each held mark replaced by its pasted block again."""
+    def block(found):
+        index = ord(found.group(1)) - HELD
+        return blocks[index] if index < len(blocks) else ""
+    return HELD_MARK.sub(block, text)
 
 
 def without_polite(text):
@@ -177,12 +208,42 @@ def by_lines(text, rows):
     return answers
 
 
+def copies_board(task, line):
+    """Whether the line only copies the row's board text: its name with marks around it, or the whole of its
+    question or of one option's answer line, which shows the label in quotes, what it leads to and each step that
+    waits for it, after the name or alone. A line that holds more, such as "approve now" after the question "Now?",
+    is the user's own. A label alone is never a copy, since the user types it to pick that option."""
+    words = plain(line)
+    rest = re.sub(name_pattern(task["text"]), "", words)
+    question = plain(task.get("question") or "")
+    shown = [re.escape(question)] if question else []
+    for option in task.get("options") or []:
+        if option.get("leads"):
+            shown.append(re.escape(plain(f'"{option.get("label", "")}" {option["leads"]}')) + THEN_STEP + "*")
+        elif option.get("label"):
+            shown.append(re.escape(plain(option["label"])) + '"' + THEN_STEP + "+")
+    return bool(re.fullmatch(r"[\W_]*(?:\(\w+\))?[\W_]*", rest) and rest != words) or any(
+        re.fullmatch(rf"[\W_]*(?:{name_pattern(task['text'])}[\W_]*)?(?:{text})[\W_]*", words) for text in shown)
+
+
+def asks_back(task, words, text):
+    """Whether the user's own words ask a question and name none of the row's options. Own words are the lines
+    that hold a letter or digit and copy none of the row's board text, from the words after its name, else from the
+    whole message. A message with no such line, such as the name with a question mark, is read as it stands."""
+    def own(said):
+        return " ".join(line for line in said.splitlines() if re.search(r"\w", line) and not copies_board(task, line))
+    said = without_held(own(words) or own(text) or text)
+    return said.rstrip().endswith("?") and not any(
+        plain(option.get("label", "")) and re.search(name_pattern(option["label"]), plain(said))
+        for option in task.get("options") or [])
+
+
 def answer_of(row, words, text):
     """One answer as (session, row, the user's words, the picked label or None). A name with no words after it
-    takes the whole message."""
+    takes the whole message. Held marks of pasted blocks stay in the words, and the label is picked without them."""
     session, task = row
     said = words.strip() or text.strip()
-    return session, task, said, picked(task, said)
+    return session, task, said, picked(task, without_held(said))
 
 
 def unsorted_rows(answers, rows):
@@ -198,34 +259,42 @@ def unsorted_rows(answers, rows):
 
 def match(text, rows, at):
     """What one typed message does to the waiting rows: ("answers", [answer_of]), ("several", rows),
-    ("unclear", rows, why) with why "bare", "label" or "approval", or ("none", None). It reads, and changes nothing."""
-    text = str(text)
-    if not rows or not text.strip():
+    ("unclear", rows, why) with why "bare", "label" or "approval", or ("none", None). It reads, and changes nothing.
+    Each pasted block is held out while the rows are matched, and put back into the words of each answer."""
+    text, blocks = held_out(str(text))
+    typed = without_held(text)
+    if not rows or not typed.strip():
         return ("none", None)
+
+    def answered(answers):
+        return ("answers", [(session, task, put_back(words, blocks), label) for session, task, words, label in answers])
     lines = by_lines(text, rows)
     shared = [row for row in rows if any(same_name(row[1]["text"], named[1]["text"]) for named, _ in lines)
               and sum(same_name(row[1]["text"], other[1]["text"]) for other in rows) > 1]
     if shared:  # a name that two rows share, as an older hub or a hand-written ledger could leave, picks neither
         return ("several", shared)
     if lines:
-        answers = [answer_of(row, "\n".join(said), text) for row, said in lines]
+        answers = [answer for answer in (answer_of(row, "\n".join(said), text) for row, said in lines)
+                   if not asks_back(answer[1], answer[2], text)]
+        if not answers:
+            return ("none", None)
         unsorted = unsorted_rows(answers, rows)
-        return ("several", unsorted) if unsorted else ("answers", answers)
+        return ("several", unsorted) if unsorted else answered(answers)
     named = [row for row in rows if re.search(name_pattern(row[1]["text"]), plain(text))]
     if len(named) == 1:
-        return ("answers", [answer_of(named[0], text, text)])
+        return ("none", None) if asks_back(named[0][1], text, text) else answered([answer_of(named[0], text, text)])
     if named:
         return ("several", named)
     waiting = counted(rows, at)
     if not waiting:
         return ("none", None)
-    if bare(text):
+    if bare(typed):
         return ("unclear", waiting, "bare")
-    if len(plain(text).split()) > SHORT_REPLY_WORDS:
+    if len(plain(typed).split()) > SHORT_REPLY_WORDS:
         return ("none", None)
-    labelled = [row for row in waiting if picked(row[1], text)]
+    labelled = [row for row in waiting if picked(row[1], typed)]
     if len(labelled) == 1 and not reads_as_approval(labelled[0][1]):
-        return ("answers", [answer_of(labelled[0], text, text)])
+        return answered([answer_of(labelled[0], text, text)])
     if labelled:
         return ("unclear", labelled, "approval" if any(reads_as_approval(task) for _, task in labelled)
                 else "label")
