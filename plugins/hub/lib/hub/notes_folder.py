@@ -110,19 +110,26 @@ def left_out(path, leave_out):
     return any(real == left or real.startswith(left + os.sep) for left in lefts)
 
 
-def sources(claude, ledger_name, named, leave_out, kinds=frozenset(KIND_FLAGS)):
+def hubs_own(path, own):
+    """Whether path is one of the files hub put in the Claude folder itself, such as its own skills, or inside one."""
+    return any(path == entry or path.startswith(entry.rstrip(os.sep) + os.sep) for entry in own)
+
+
+def sources(claude, ledger_name, named, leave_out, kinds=frozenset(KIND_FLAGS), own=()):
     """{copy path inside the texts folder: real file} for every file that goes, of the kinds in kinds. Setup wins a
-    clash of names."""
+    clash of names. Paths in own are hub's install, not the user's texts, so they stay out."""
     every = {**named_sources(named), **project_sources(claude, ledger_name, kinds), **setup_sources(claude, kinds)}
-    return {copy: path for copy, path in sorted(every.items()) if copy != README and not left_out(path, leave_out)}
+    return {copy: path for copy, path in sorted(every.items())
+            if copy != README and not left_out(path, leave_out) and not hubs_own(path, own)}
 
 
 def listed(value, runs):
     """sources() for the settings that value(flag_id) and runs(flag_id) give."""
     ledger_name = os.path.basename(str(value(LEDGER_FLAG) or "ledger.md"))
     kinds = {kind for kind, flag_id in KIND_FLAGS.items() if runs(flag_id)}
+    own = [entry["path"] for entry in links.read_record()]
     return sources(links.claude_dir(), ledger_name, list(value(FILES_FLAG) or []), list(value(LEAVE_OUT_FLAG) or []),
-                   kinds)
+                   kinds, own)
 
 
 def folder_from(value):

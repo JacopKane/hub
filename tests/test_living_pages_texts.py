@@ -114,6 +114,6 @@ def test_four_switches_under_the_pages_switch_say_they_are_not_built_and_the_doc
         assert "so the status band can list them | on |" in row
         assert "four private pages" not in row and "chat_board pages feedback" not in row
         assert not re.search(r"^\| chat_board\.", flags, re.MULTILINE)
-    with and_("CONTRIBUTING gives no reason for the page switches yet, and three parts stay"):
+    with and_("CONTRIBUTING gives no reason for the page switches yet, and four parts stay"):
         assert "chat_board.pages" not in contributing
-        assert "Three parts start on although they change something outside hub." in contributing
+        assert "Four parts start on although they change something outside hub." in contributing
