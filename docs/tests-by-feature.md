@@ -534,7 +534,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## working_rules
 
-23 scenarios.
+24 scenarios.
 
 `tests/test_keep_own_control.py`
 
@@ -552,6 +552,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - an order to read the users own file covers the download the converting and removing its copies
 - a choice between two product directions is still asked though it has a recommended answer
 - after a yes to a job its questions wait until the result runs and was checked then come together
+- a trade off is tested side by side yes rows come as calm dialogs and an application fits its post
 - the rule to save a reply as a draft in its own box starts off holds its limits and switches alone
 - a fresh install reads the whole story before any draft the user sends and the rule switches off alone
 - the rule to state the reason not who asked loads by default and turning it off drops only that rule
