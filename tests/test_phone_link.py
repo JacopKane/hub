@@ -1,7 +1,8 @@
 """A linked phone stays linked after a restart: hub starts KDE Connect at a chat's start when it is not running.
 
-Only the outermost seams are made up: the system name, the process list, sysctl, the boot key, and open and the KDE
-Connect daemon, which log each start and the folder it ran in. The sweep handler, its switch check and the start itself are real.
+Only the outermost seams are made up: the system name, ps, sysctl, the boot key, and open and the KDE Connect
+daemon, which log each start and the folder it ran in. The sweep handler, its switch check and the start itself are
+real.
 """
 import json
 import os
@@ -89,9 +90,11 @@ def stage(tmp_path, monkeypatch, system, paired=True, running=False):
     clock = tmp_path / "clock.txt"
     clock.write_text("{ sec = 1000, usec = 0 } Mon Dec 28 09:00:00 2026\n")
     bin_dir = tmp_path / "bin"
-    write_program(str(bin_dir / "ps"), f'''if [ "$1" = "-U" ]; then awk -F"|" -v user="$2" '$1 == user {{print $3}}' "{table}"
+    write_program(str(bin_dir / "ps"), f'''if [ "$1" = "-U" ]
+then awk -F"|" -v user="$2" '$1 == user {{print $3}}' "{table}"
 else awk -F"|" '{{print $2 " " $4}}' "{table}"; fi''')
-    write_program(str(bin_dir / "sysctl"), f'if [ "$2" = kern.bootsessionuuid ]; then cat "{boot}"; else cat "{clock}"; fi')
+    write_program(str(bin_dir / "sysctl"),
+                  f'if [ "$2" = kern.bootsessionuuid ]; then cat "{boot}"; else cat "{clock}"; fi')
     if system == "Darwin":
         bundle = tmp_path / "apps" / "KDE Connect.app"
         bundle.mkdir(parents=True)
@@ -110,7 +113,7 @@ else awk -F"|" '{{print $2 " " $4}}' "{table}"; fi''')
     if paired:
         config.mkdir(parents=True)
         (config / "trusted_devices").write_text("[made-up device]\n")
-    for name, value in {"HOME": str(home), "HUB_TEST_SYSTEM": system, "HUB_TEST_PROC": str(tmp_path / "no-proc"),
+    for name, value in {"HOME": str(home), "HUB_TEST_SYSTEM": system,
                         "HUB_TEST_PROCESSES": str(bin_dir / "ps"), "HUB_TEST_APP_FOLDERS": str(tmp_path / "apps"),
                         "HUB_TEST_BOOT_ID": str(boot), "HUB_TEST_SYSCTL": str(bin_dir / "sysctl"),
                         "HUB_TEST_OPEN": str(bin_dir / "open"),
