@@ -34,3 +34,5 @@ own_hooks=Your own hooks
 own_plugins=Your other plugins
 on=on
 off=off
+due_page="{title}" ({kind}, slug {slug}, file {file}, hash {hash})
+no_slug=none yet

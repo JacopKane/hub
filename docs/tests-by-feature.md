@@ -1119,7 +1119,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 - the due item the late line and the alarms name the pages in plain words
 - each page ends with the topics it leaves out in generic words
-- four switches under the pages switch say they are not built and the docs wait for the code
+- four switches under the pages switch say what each private page keeps and the docs name them
 
 `tests/test_lost_orders.py`
 
