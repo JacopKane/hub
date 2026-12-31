@@ -89,11 +89,13 @@ FILLED = {
         f"After a close, `{STEP} chats resume {SESSION}` brings it back."),
     ("idle_dispose_why.md", WITH_RESTART): f"Dispose asks WEB first, because {WHY}.",
 }
-CHATS_DOES = ("closed named chats that may own a topic, with chats find, chats resume, chats dispose, chats keep and "
-              "chats folder. Resume starts "
+CHATS_DOES = ("closed named chats that may own a topic, with chats find, chats resume, chats dispose, chats keep, "
+              "chats folder, chats load and chats subhub. Resume starts "
               "nothing when the chat listing fails, so it never opens a second copy of a running chat. Dispose closes "
               "one or more idle chats safely. Keep records why an idle chat stays open, so the idle sweep leaves it "
-              "alone for up to 12 hours. Folder prints a folder Claude Code already trusts, for a new chat to start in")
+              "alone for up to 12 hours. Folder prints a folder Claude Code already trusts, for a new chat to start in. "
+              "Load counts who started the coordinator's turns in the last six hours. Subhub starts a background chat "
+              "that looks after the chats of one domain")
 SWEEP_DOES = ("None of the coordinator's chats, the ones it started, brought back or gave work to, sits idle with no "
               "next step. A user prompt names every idle one. Any other prompt names a chat whose own message it carries "
               "or that has been idle for 30 minutes, once for each step the coordinator sent it. "

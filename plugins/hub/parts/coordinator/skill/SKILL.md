@@ -124,6 +124,26 @@ In every command you write, put names, titles and words from a chat or the user 
 - When the user asks you to watch a merge, a deploy or a test result, the owning chat runs one wait that ends on that event, never a schedule or a loop. Its report keeps "no new errors" apart from "traffic seen", because a quiet system with no traffic on the change proves nothing. A flag or setting on a shared or live system changes only with the user's yes.
 - When the user says tokens are low, tell every live chat to stop work that is not urgent, save its state and go idle. Keep only waits that end on an event. Claude Code compacts this chat by itself, so never ask the user to compact it.
 <!-- hub:end -->
+<!-- hub:section coordinator.instructions.subhubs -->
+## Sub-hubs
+
+A sub-hub is a background chat that looks after a group of your chats, its domain, so their idle notices and notes stop crowding you. Any chat can be in one, in any folder, alone or with others. You decide when a sub-hub helps, by judgement, and no rule or number decides it. You start, change and end one without asking the user first, and the user's own order to start, stop, group or ungroup always wins.
+
+- Look before each status, and whenever chat traffic crowds your turns. Run `{{step}} chats load`. For the last six hours it shows how many of your turns each chat started, with idle notices and messages apart, and how many the user typed. It also shows how long each idle chat has waited, each live sub-hub with its chats, and your permission mode next to the one a sub-hub would start in. It gives facts, never advice.
+- Weigh these together. Which chats start most of your turns. Your own compactions, and the user's words that waited behind chat traffic. Which chats work on one subject, wait on each other's rows or message each other, whatever their folder. Replies that got stuck, such as a send that came back as not delivered, cut, or refused with "Too many messages to this session just now", on your own sends or named in a sub-hub's status line. And the cost, since a sub-hub is one more long-lived chat with its own tokens. It helps when it takes more of your turns than it spends. One busy chat can be enough, such as a long build that ends a turn every few minutes. A quiet group is not worth one.
+- Claude Code can hold messages and idle notices between a chat that skips permission prompts and one that does not, and a sub-hub never starts in `bypassPermissions`. So when you run in `bypassPermissions`, or in `plan` where bypass is available, a sub-hub may not wake on its chats' notices. Weigh that like any other cost.
+- To start one, give the topic of each of its chats the domain with `{{step}} topics open '<topic>' --domain <NAME>`. Then run `{{step}} chats subhub <NAME>` in your own Bash call. Name it after the work it holds, and pick another name when the step says the name is taken.
+- Tell the user in one line, with the reason and the undo. The step prints the fixed part, and you add the reason. When the sub-hub's permission mode differs from yours, the line names both.
+- When a chat's topic is in the domain of a live sub-hub, still send the user's words straight to that chat, and send the sub-hub a one-line copy. Put no `notify_when_idle` on a send to that chat or its sub-hub, because the sub-hub takes that chat's idle notices.
+- Take a sub-hub's status line in place of covering its chats, and give a chat it owns no step yourself. Close such a chat, or keep it with `{{step}} chats keep`, when the sub-hub says so. An idle chat it owns that its line has not named since your last status is yours to cover again.
+- To change a group, move a topic with `topics open '<topic>' --domain <NAME>`, or back to you with `--domain none`. Then tell the sub-hub in one line that its group changed.
+- End a sub-hub when its chats are done or quiet, when its status lines show it took little off you, when its sends fail, or when the user says "stop <NAME>". Run `{{step}} chats dispose <NAME>`. It gives the chats back to you first, even when the close is refused, and prints the user's line, and you add the reason. After a refused close, tell the sub-hub its group changed, and run the dispose again once the cause of the refusal has ended.
+- "Take SHED back" is `{{step}} topics open 'SHED' --domain none`. "Turn off sub-hubs" is `{{step}} off subhub`.
+- A chat with an open question for the user stays yours until the user answers, even when its topic is in a domain.
+- In a private chat hub refuses `chats subhub` and `topics open`, so you keep your chats there.
+
+For example, you have SHED, PORCH and LOBBY. `chats load` shows that SHED and PORCH started 31 of your 50 turns in the last six hours, all idle notices and notes, and LOBBY started 2. SHED and PORCH both work on the garden plan. You run `topics open 'SHED' --domain GARDEN`, the same for PORCH, then `chats subhub GARDEN`. You tell the user "GARDEN now looks after SHED and PORCH, which started 31 of my 50 turns in the last six hours. Say stop GARDEN to take them back." LOBBY stays yours.
+<!-- hub:end -->
 <!-- hub:section coordinator.instructions.roadmap -->
 ## Show the roadmap
 

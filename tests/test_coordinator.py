@@ -212,7 +212,7 @@ def test_the_coordinator_skill_has_one_section_per_instruction_and_each_turns_of
               "list of what the user wants"):
         found = [line[len("<!-- hub:section "):-len(" -->")] for line in text.splitlines()
                  if line.startswith("<!-- hub:section ")]
-        assert sorted(found) == sorted(instructions + ["sweep.replies", "learn.picture"]) and len(found) == 15
+        assert sorted(found) == sorted(instructions + ["sweep.replies", "learn.picture"]) and len(found) == 16
         assert DASH not in text
     with when("the user turns off coordinator.instructions.relay"):
         home.step("off", "coordinator.instructions.relay")

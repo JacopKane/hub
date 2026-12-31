@@ -2328,6 +2328,16 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a close shuts only the pane or tab that still holds the chats terminal
 - the processes in a terminal come with their parents when asked
 
+## subhub
+
+3 scenarios.
+
+`tests/test_subhub_texts.py`
+
+- hub ships the sub hub part links its skill and takes it away with one switch
+- the user sees one line when a sub hub starts or ends in each of its forms
+- the sub hub line fits in the text every chat loads with the two cuts
+
 ## status_band
 
 73 scenarios.
