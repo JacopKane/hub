@@ -860,13 +860,12 @@ def mark_pending(session, started):
     os.makedirs(folder, exist_ok=True)
     for name in os.listdir(folder):
         data = files.read_json(os.path.join(folder, name)) if name.endswith(".json") else None
-        if name.endswith(".json") and not (isinstance(data, dict) and isinstance(data.get("pid"), int)
-                                           and runs(data["pid"])):
+        if name.endswith(".json") and not (isinstance(data, dict) and same_run(data.get("pid"), data.get("start"))):
             remove(os.path.join(folder, name))
             remove(os.path.join(folder, name[:-5] + ".turn_end"))
     remove(pending_path(session, ".turn_end"))
     files.write_json(pending_path(session, ".json"),
-                     {"pid": os.getpid(), "session": session, "started": started})
+                     {"pid": os.getpid(), "start": own_start(), "session": session, "started": started})
 
 
 def clear_pending(session):
@@ -1275,20 +1274,49 @@ def timer_words(once, schedule, prompt=None):
     return words + (f' with the prompt "{prompt}"' if prompt is not None else "")
 
 
-SAVED_CALL = re.compile(rb'"name":\s*"(?:CronCreate|mcp__[^"]*__(?:un)?watch)"')
+SAVED_CALL = re.compile(
+    rb'"name":\s*"(?:CronCreate|mcp__[^"]*__(?:(?:un)?watch|publish_version|publish_files|edit_version))"')
 WATCH_CALL = re.compile(r"(mcp__.+__)(un)?watch")
+PUBLISH_CALL = re.compile(r"(mcp__.+__)(?:publish_version|publish_files|edit_version)")
+SLUG = re.compile(r"slug\W{1,8}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.IGNORECASE)
 
 
 def own_calls(log_path):
     """The tool calls the chat made itself, from its log, oldest first, as (name, input). Only CronCreate and an
-    MCP server's watch and unwatch count. None when hub knows no log for the chat. An OSError goes to the caller."""
+    MCP server's watch and unwatch count, and a publish or edit of an artifact, which watches it too, so it counts
+    as a watch call of its server with the artifact's slug. None when hub knows no log for the chat. An OSError
+    goes to the caller."""
     if not isinstance(log_path, str) or not log_path:
         return None
     with open(log_path, "rb") as handle:
-        lines = [read_line(line) for line in handle if SAVED_CALL.search(line)]
-    return [(part["name"], part["input"]) for line in lines if isinstance(line, dict)
-            for part in ((line.get("message") or {}).get("content") or [])
-            if isinstance(part, dict) and part.get("type") == "tool_use" and isinstance(part.get("input"), dict)]
+        lines = [read_line(line) for line in handle
+                 if SAVED_CALL.search(line) or (b'"tool_result"' in line and b"slug" in line)]
+    parts = [part for line in lines if isinstance(line, dict)
+             for part in ((line.get("message") or {}).get("content") or []) if isinstance(part, dict)]
+    # a publish of a new artifact gets its slug only in the answer
+    answered = {part.get("tool_use_id"): found[1] for part in parts if part.get("type") == "tool_result"
+                and (found := SLUG.search(result_text(part.get("content"))))}
+    calls = [watch_of(part["name"], part["input"], answered.get(part.get("id"))) for part in parts
+             if part.get("type") == "tool_use" and isinstance(part.get("input"), dict)]
+    return [call for call in calls if call]
+
+
+def result_text(content):
+    """The text of a tool's answer in a log, which is one string or a list of parts."""
+    if isinstance(content, str):
+        return content
+    return "\n".join(part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str)) \
+        if isinstance(content, list) else ""
+
+
+def watch_of(name, tool_input, answered_slug):
+    """(name, input) of a call, where a publish or edit of an artifact reads as its server's watch of the slug. A
+    publish whose slug neither its input nor its answer holds is None."""
+    found = PUBLISH_CALL.fullmatch(name)
+    if not found:
+        return name, tool_input
+    slug = tool_input.get("slug") if isinstance(tool_input.get("slug"), str) and tool_input["slug"] else answered_slug
+    return (found[1] + "watch", {"slug": slug}) if slug else None
 
 
 def read_line(line):
@@ -2320,7 +2348,8 @@ class Run:
         if not (screen or "").strip():
             return "its screen could not be read"
         state = screen_state(screen)
-        if state == "typed-text" and not self.reload and not row["jobs_may_stop"] and \
+        released = row["jobs_may_stop"] and not self.unknown_work(row, screen)
+        if state == "typed-text" and not self.reload and not released and \
                 JOBS.search("\n".join(tail(screen, 3))):
             return JOBS_RUN  # typed or grey suggestion text must not hide a running shell
         if state != "typed-text":
@@ -2342,9 +2371,25 @@ class Run:
             return TYPED
         if state == "draft":
             return "it has an unsent feedback draft, and /exit would ask to send or discard it"
-        if state == "jobs" and not self.reload and not row["jobs_may_stop"]:
+        if state == "jobs" and not self.reload and not released:
             return JOBS_RUN
         return None
+
+    @staticmethod
+    def unknown_work(row, screen):
+        """Whether the footer counts more background work than the chat's jobs on the task list, its timers and its
+        watches. Its ready released those, so the rest is work of a kind hub does not track, started after the
+        ready. Only a ready that named its jobs is read this way, and check_release covers the others."""
+        if not isinstance(row.get("answered_jobs"), list):
+            return False
+        footer = [line for line in tail(screen, 3) if JOBS.search(line)]
+        shown = sum(int(number) for found in JOBS.finditer(footer[-1]) for number in re.findall(r"\d+", found[0])) \
+            if footer else 0
+        try:
+            known = len(running_jobs(row["session"]) or []) + len(scheduled_prompts.live_timers(row["session"]))
+        except Exception:  # noqa: BLE001 - a task list that can not be read: check_release lets a prompt count
+            return False
+        return shown > known and shown > known + len(live_watches(calls_of(row["session"], row.get("log"))))
 
     @staticmethod
     def only_released_work(row):
@@ -3712,7 +3757,7 @@ class Run:
         footer = "\n".join(tail(screen, 3))
         if DRAFT.search(footer) or input_text(screen):
             return False
-        if JOBS.search(footer) and not row["jobs_may_stop"]:
+        if JOBS.search(footer) and not (row["jobs_may_stop"] and not self.unknown_work(row, screen)):
             return False
         # Claude Code 2.1 shows "esc to interrupt" under the input box, and older versions showed it in a
         # spinner line above it. So the check reads the bottom 14 lines, as screen_state does. Those lines can
@@ -3913,13 +3958,7 @@ def waiting_run():
     return None
 
 
-def same_run(pid, started):
-    """Whether the run with this pid still runs. With the start time it wrote, a process that got its pid later
-    is not the run."""
-    if not runs(pid):
-        return False
-    info = sessions.process_info(pid) if started else None
-    return not (info and info["start"] != started)
+same_run = restart_answers.same_run
 
 
 def own_start():
@@ -4048,8 +4087,8 @@ def run(options, values, rows):
 
 
 def reload_rows(options, values, listed):
-    """The chats a reload looks at: every usable chat of the listing but the coordinator, the calling chat and the
-    chats --only leaves out, each with what why_not_safe reads."""
+    """The chats a reload looks at: every usable chat of the listing but the coordinator, the calling chat, a chat
+    another run waits to stop and the chats --only leaves out, each with what why_not_safe reads."""
     planned_at = time.time()
     flags = resolve.current(os.getcwd())["tools"]["claude_code"]["flags"]
     caller = options.caller or own_session()
@@ -4059,7 +4098,8 @@ def reload_rows(options, values, listed):
     chats = [(row, record_of(row)) for row in idle_chats.candidates(listed, mail.coordinator_name(flags),
                                                                    mail.coordinator_sessions(flags, listed))
              if row["sessionId"] != caller and (not only or selected(row["name"], only))]
-    chats = [(row, data) for row, data in chats if not (data or {}).get("coordinator")]
+    chats = [(row, data) for row, data in chats if not (data or {}).get("coordinator")
+             and not restart_answers.waits_to_stop(row["sessionId"])]
     # (location, whether every terminal answered the look), as plan() reads it, so reload_chat holds a chat whose
     # terminal did not answer instead of leaving it to a reload by hand
     looks = [terminal.find(data, server, kinds) if data and row.get("kind") != "background" else (None, True)

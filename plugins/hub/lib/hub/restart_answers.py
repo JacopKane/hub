@@ -35,8 +35,16 @@ def waits_to_stop(session):
     mark when it starts and takes it away once the chat is down."""
     session = sessions.SAFE_ID.sub("", str(session or ""))
     mark = read_if_good(files.state_path(os.path.join(PENDING, session + ".json"))) if session else None
-    pid = mark.get("pid") if isinstance(mark, dict) else None
-    return isinstance(pid, int) and not isinstance(pid, bool) and sessions.pid_runs(pid) and not sessions.is_zombie(pid)
+    return isinstance(mark, dict) and same_run(mark.get("pid"), mark.get("start"))
+
+
+def same_run(pid, started=None):
+    """Whether the run with this pid still runs. A zombie has exited, though no parent has reaped it yet. With the
+    start time the run wrote, a process that got its pid later is not the run."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or not sessions.pid_runs(pid) or sessions.is_zombie(pid):
+        return False
+    info = sessions.process_info(pid) if started else None
+    return not (info and info["start"] != started)
 
 
 def stored(read=files.read_json):

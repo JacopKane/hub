@@ -143,11 +143,21 @@ def test_each_chat_comes_back_with_the_flags_it_was_started_with_and_the_prompt_
 CALL_IDS = itertools.count(1)
 
 
-def tool_call(name, tool_input):
-    """One line of a chat's log with a tool call, as Claude Code writes it."""
-    return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-        {"type": "tool_use", "id": f"toolu_{next(CALL_IDS):04d}", "name": name,
-         "input": tool_input}]}}) + "\n"
+def tool_call(name, tool_input, result=None):
+    """The line of a chat's log with a tool call, as Claude Code writes it, and with a result the line of its
+    answer after it."""
+    call_id = f"toolu_{next(CALL_IDS):04d}"
+    line = json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": call_id, "name": name, "input": tool_input}]}}) + "\n"
+    answer = {"type": "user", "message": {"role": "user", "content": [
+        {"tool_use_id": call_id, "type": "tool_result", "content": [{"type": "text", "text": result}]}]}}
+    return line + (json.dumps(answer) + "\n" if result is not None else "")
+
+
+# Made-up artifact slugs, which a publish of a new artifact gets only in its answer
+SEED_PLAN = "00000000-0000-4000-8000-5eed0000a001"
+FROST_LOG = "00000000-0000-4000-8000-5eed0000a002"
+OLD_PAGE = "00000000-0000-4000-8000-5eed0000a003"
 
 
 def test_a_chat_with_timers_and_watches_hears_each_word_for_word_when_it_comes_back(world):
@@ -161,7 +171,7 @@ def test_a_chat_with_timers_and_watches_hears_each_word_for_word_when_it_comes_b
             world.start(name)
         _send(world.home, "Stop", "Stop.json", SESSIONS["WEB"], session_crons=timers)
     with and_("WEB's log holds the calls that set both timers, an older timer it deleted, a watch it undid and "
-              "one it still has"):
+              "one it still has, and artifacts it published or edited, which a publish watches too, one undone"):
         with open(world.record("WEB")["transcript_path"], "a") as handle:
             handle.write(tool_call("CronCreate", {"cron": "*/5 * * * *", "recurring": True,
                                                   "prompt": "Run the old frost check"}))
@@ -171,6 +181,11 @@ def test_a_chat_with_timers_and_watches_hears_each_word_for_word_when_it_comes_b
             handle.write(tool_call("mcp__moon-rover__watch", {"slug": "5eed-old"}))
             handle.write(tool_call("mcp__moon-rover__watch", {"slug": "5eed-kept"}))
             handle.write(tool_call("mcp__moon-rover__unwatch", {"slug": "5eed-old"}))
+            handle.write(tool_call("mcp__moon-rover__publish_version", {"title": "Seed plan", "content": "<p>"},
+                                   result=json.dumps({"slug": SEED_PLAN, "version": "v1"})))
+            handle.write(tool_call("mcp__moon-rover__edit_version", {"slug": FROST_LOG, "edits": []}))
+            handle.write(tool_call("mcp__moon-rover__publish_files", {"slug": OLD_PAGE, "files": []}))
+            handle.write(tool_call("mcp__moon-rover__unwatch", {"slug": OLD_PAGE}))
     with and_("both answer ready, and WEB's record goes when it exits, as Claude Code's end hook drops it"):
         for name in ("WEB", "DOCS"):
             world.answer(name, "ready")
@@ -181,15 +196,18 @@ def test_a_chat_with_timers_and_watches_hears_each_word_for_word_when_it_comes_b
     with when("the restart runs"):
         started, _, results = world.run_to_end("--no-upgrade", "--wait", "0.1")
     with then("both are back, and WEB's resume prompt names each timer with its schedule and its whole prompt, "
-              "then the watch it still had, right after the screen"):
+              "then the watches it still had, its artifacts by slug, right after the screen"):
         assert {name: results[name] for name in ("WEB", "DOCS")} == {"WEB": "back", "DOCS": "back"}
         prompts = {line["name"]: line["prompt"] for line in world.events(started) if line["event"] == "resume"}
         assert (". These timers did not come back, so set each one again: a one-time timer on the schedule "
                 "`30 14 25 12 *` with the prompt \"Look at the seed order\" and a repeating timer on the schedule "
                 f"`*/10 * * * *` with the prompt \"{frost}\". These watches did not come back, so start each one "
-                "again: `mcp__moon-rover__watch` with the input `{\"slug\": \"5eed-kept\"}`. Read that file"
+                "again: `mcp__moon-rover__watch` with the input `{\"slug\": \"5eed-kept\"}`, "
+                f"`mcp__moon-rover__watch` with the input `{{\"slug\": \"{SEED_PLAN}\"}}` and "
+                f"`mcp__moon-rover__watch` with the input `{{\"slug\": \"{FROST_LOG}\"}}`. Read that file"
                 in prompts["WEB"]), prompts["WEB"]
         assert "old frost check" not in prompts["WEB"] and "5eed-old" not in prompts["WEB"]
+        assert OLD_PAGE not in prompts["WEB"]
     with and_("DOCS's resume prompt names no timer"):
         assert "These timers" not in prompts["DOCS"] and ".txt. Read that file" in prompts["DOCS"]
 
