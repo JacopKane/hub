@@ -114,7 +114,7 @@
        {"id": "catch_up_hours", "kind": "option", "type": "number", "default": 12,
         "does": "A missed run later than this many hours is skipped, not run late."}
      ]},
-    {"id": "ledger_append", "kind": "instruction", "default": "on", "text": "text/ledger_append.md", "cost": "start text",
+    {"id": "ledger_append", "kind": "instruction", "default": "on", "to_agents": true, "text": "text/ledger_append.md", "cost": "start text",
      "does": "Every chat's start text says to add and remove ledger lines with ledger append and ledger remove, never with Edit or Write, which take no lock."},
     {"id": "broadcast", "kind": "behavior", "default": "on", "text": "text/broadcast.md", "cost": "per use",
      "does": "While the coordinator runs, a main chat that sends an agent a message with a new rule in it gets one line that asks it to add the rule to its section of the project ledger and pass it to every other running agent. A message to another chat or session, and a subagent's message, get nothing."},

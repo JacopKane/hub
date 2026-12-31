@@ -31,7 +31,7 @@ BETA, BETA_LABEL = "beta", "Beta, untested"
 BETA_NOTE = "{part} is in beta and untested. Type /hub off {part} to turn it off."
 
 NODE_FIELDS = {"id", "kind", "type", "does", "default", "values", "runs_in", "needs", "needs_any",
-               "relevant_if", "signals", "cost", "text", "text_from_option", "privacy", "range",
+               "relevant_if", "signals", "cost", "text", "text_from_option", "to_agents", "privacy", "range",
                "stage", "off_because", "children"}
 PART_FIELDS = NODE_FIELDS | {"$schema", "family", "handlers", "requires",
                              "keeps_on_uninstall", "commands", "when_switched", "servers", "in_private_chat"}
@@ -201,6 +201,11 @@ def _check_node(node, problems, part_dir):
         _check_commands(node, problems, where, part_dir)
     if node.text is not None and not os.path.isfile(os.path.join(part_dir, node.text)):
         problems.append(f"{where}: {node.id}: text file {node.text!r} is missing")
+    if "to_agents" in data:
+        if not isinstance(data["to_agents"], bool):
+            problems.append(f"{where}: {node.id}: to_agents must be true or false")
+        elif data["to_agents"] and (node.text is None or data.get("cost") != "start text"):
+            problems.append(f"{where}: {node.id}: to_agents needs a text file and the cost 'start text'")
     default = data.get("default")
     if isinstance(default, str) and node.type in ("switch", "mode", "choice"):
         node.default_expr = _compile(node, "default", problems, where)

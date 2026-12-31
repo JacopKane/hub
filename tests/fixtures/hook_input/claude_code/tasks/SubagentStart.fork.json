@@ -1,0 +1,10 @@
+{
+  "_source": "Captured from Claude Code 2.1.332 with the lab's mock API (no model), when the main chat called Agent with subagent_type fork. Paths and ids made neutral.",
+  "session_id": "00000000-0000-4000-8000-0000000000b2",
+  "transcript_path": "/home/sam/.claude/projects/-home-sam-work-demo/00000000-0000-4000-8000-0000000000b2.jsonl",
+  "cwd": "/home/sam/work/demo",
+  "prompt_id": "00000000-0000-4000-8000-000000000002",
+  "agent_id": "a5f0c1d2e3b4a5961",
+  "agent_type": "fork",
+  "hook_event_name": "SubagentStart"
+}

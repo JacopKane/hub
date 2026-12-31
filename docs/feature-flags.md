@@ -4,7 +4,7 @@
 
 ## What starts on
 
-Thirty-nine parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, private chats, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
+Forty parts start on, and you turn off what you do not want. Among them are the coordinator, mail, the chat board, the status band, the pull request rules, the seven agents, the working rules, the main chat file, the key store, private chats, the learn skill, and core, which holds the settings. hub's own list leaves core out of its count.
 
 A feature that waits to be found and switched on does not help the people it was built for. So an update also turns parts on with no step from you, and a part you turned off stays off.
 
@@ -19,7 +19,7 @@ Two parts keep a chat's context small. This helps because each step of a chat re
 
 ## Feature flags
 
-Core, 39 parts and one planned part are listed below, with how each one starts.
+Core, 41 parts and one planned part are listed below, with how each one starts.
 
 | Part | What it does | Starts | To switch it, say |
 |---|---|---|---|
@@ -44,6 +44,7 @@ Core, 39 parts and one planned part are listed below, with how each one starts.
 | critic | A read-only agent for reviews where a miss is expensive (Opus, high effort) | on | "turn off critic" |
 | sweeper | An agent that reads one source for a sweep, leaves it as it found it, and hands back what matters (Sonnet, medium effort) | off | Planned |
 | tier_rule | Start text that says which agent tier fits a job | on | "turn off the tier rule" |
+| agent_rules | Gives every agent hub's rules for risky steps, public steps, browser tabs and the ledger when it starts. They come from the same texts as the start text, so a rule you turn off leaves both | on | "turn off the agent rules" |
 | context_budget | Tells a chat or an agent when its context gets big, and the main chat when the ledger or memory outgrows its limits. When a chat keeps auto-compacting, or has too little room between compactions, it warns you and the chat at the next start. The band of every chat also shows which chat keeps compacting, until it stops. Say "turn off the compaction loop" to stop only that. It also tells a chat when one step adds far more than a normal read. Say "turn off the step jump reminder" to stop it | on | "turn off the context budget" |
 | state_files | Refuses a new notes, findings, progress or other working-state file in a project's Claude folder, and points the chat to the ledger or memory instead. You can allow such a file with hub's set command typed outside a chat, or in your own words to the coordinator chat. While no coordinator chat runs, any chat you type in can do it | on | "turn off the state files guard" |
 | away_guard | Tells a chat when you are away, so it keeps working while a question waits. It never holds a question | on | "turn off the away guard" |
@@ -118,6 +119,7 @@ Each change shows in one line with an undo. hub keeps your choices in `~/.config
 | [critic](tests-by-feature.md#critic) | no |
 | [sweeper](tests-by-feature.md#sweeper) | yes |
 | [tier_rule](tests-by-feature.md#tier_rule) | no |
+| [agent_rules](tests-by-feature.md#agent_rules) | no |
 | [context_budget](tests-by-feature.md#context_budget) | no |
 | [state_files](tests-by-feature.md#state_files) | no |
 | [away_guard](tests-by-feature.md#away_guard) | no |
