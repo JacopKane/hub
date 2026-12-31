@@ -620,7 +620,8 @@ def gives_back(chat, rows, state):
 def dispose(chats):
     """Give each sub-hub's chats back first, so a refusal still leaves them with the coordinator, then close. A chat
     that is not the coordinator's keeps its domain, since its dispose is refused."""
-    rows, state = sessions.listing(max_age=0), read_kept_state()
+    rows = sessions.listing(max_age=0)
+    state = read_kept_state(rows)
     domains = [(chat, domain_of(chat)) for chat in chats if gives_back(chat, rows, state)]
     back = [(chat, domain, given_back(domain)) for chat, domain in domains]
     code, by_chat, forms = disposed(chats, rows)
@@ -681,15 +682,22 @@ def disposed(chats, rows):
     return 1 if len(passed) < len(session_ids) or unclear else 0, by_chat, forms
 
 
-def read_kept_state():
-    """The coordinator's idle state for a step that does not write it. A damaged file that the read set aside is
-    written as the blank state that names the copy, so the next prompt still tells the coordinator."""
+def read_kept_state(rows=None):
+    """The coordinator's idle state. A damaged file that the read set aside is written as the blank state that names
+    the copy, so the next prompt still tells the coordinator. With a listing, each name mark moves to the chat its
+    launch started, as at the next prompt, so a dispose in the turn the chat first shows takes it as the
+    coordinator's."""
     path = files.state_path(idle_chats.STATE)
+    if rows is not None:
+        _, own_name = flag_values()
+        coordinators = {data["session"] for data in sessions.records() if data.get("coordinator")}
+        chats = idle_chats.candidates(rows, own_name, coordinators)
     with files.locked(idle_chats.LOCK):
         state = idle_chats.read_state(path)
-        if state["set_aside"] and not os.path.lexists(path):
-            files.write_json(path, state)
-    return state
+        kept = state if rows is None else idle_chats.adopted(state, chats)
+        if kept != state or (state["set_aside"] and not os.path.lexists(path)):
+            files.write_json(path, kept)
+    return kept
 
 
 def busy_chats():
@@ -887,6 +895,9 @@ def launched_subhub(name, chats, folder, flags):
         result = subprocess.run(["claude", "--bg", "-n", name, *flags, "--", first_line(name, chats)], cwd=folder,
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                                 timeout=LAUNCH_SECONDS)
+    except subprocess.TimeoutExpired:  # claude was still running, so the chat may have started
+        return (f"The background start of {name} did not end within {LAUNCH_SECONDS} s, so hub can not tell "
+                "whether it started."), None, True
     except (OSError, subprocess.SubprocessError) as error:
         return f"The background start of {name} did not start ({type(error).__name__}).", None, False
     found = STARTED.search(result.stdout + result.stderr)

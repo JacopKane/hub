@@ -8,6 +8,7 @@ import calendar
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -417,7 +418,10 @@ def test_chats_subhub_says_a_name_is_taken_by_a_chat_hub_did_not_start_as_a_sub_
     with then("nothing starts, and the line says which step puts chats in it"):
         assert empty.returncode == 1 and "topics open" in empty.stderr
         assert len(started(chats)) == 1
-def test_a_sub_hub_the_listing_shows_late_is_still_hubs_to_dispose(home, chats, sleeper):
+
+
+@pytest.mark.parametrize("prompt_first", [False, True], ids=["before_the_next_prompt", "after_the_next_prompt"])
+def test_a_sub_hub_the_listing_shows_late_is_still_hubs_to_dispose(home, chats, sleeper, prompt_first):
     with given("HUB coordinates SHED and PORCH in GARDEN, and the listing will not show the GARDEN it starts"):
         background_home(home, chats, sleeper)
         hub_chat(home)
@@ -430,9 +434,11 @@ def test_a_sub_hub_the_listing_shows_late_is_still_hubs_to_dispose(home, chats, 
         assert ("so it is not marked as a sub-hub. Run chats dispose GARDEN once it shows to close it and give its "
                 "chats back.") in late.stderr
         [start] = started(chats)
-    with when("GARDEN shows in the listing, HUB's next prompt comes and the user says stop GARDEN"):
+    order = "after HUB's next prompt comes" if prompt_first else "before HUB's next prompt"
+    with when(f"GARDEN shows in the listing and the user says stop GARDEN {order}"):
         chats.set_listing([*rows, idle(chats, "GARDEN", session=start["started"], kind="background")])
-        prompt(chats)
+        if prompt_first:
+            prompt(chats)
         stopped = dispose(home, "GARDEN")
     with then("dispose takes GARDEN as HUB's chat and gives SHED and PORCH back"):
         assert "not a chat the coordinator started" not in stopped.stderr
@@ -456,6 +462,49 @@ def test_a_sub_hub_whose_start_printed_no_short_id_is_still_hubs_to_dispose_if_i
     with when("GARDEN shows in the listing anyway, HUB's next prompt comes and the user says stop GARDEN"):
         chats.set_listing([*rows, idle(chats, "GARDEN", kind="background")])
         prompt(chats)
+        stopped = dispose(home, "GARDEN")
+    with then("dispose takes GARDEN as HUB's chat and gives SHED and PORCH back"):
+        assert "not a chat the coordinator started" not in stopped.stderr
+        assert stopped.returncode == 0, stopped.stderr
+        assert topics(home) == ["🟦 SHED", "🟩 PORCH"]
+
+
+def slow_background_start(home):
+    """A claude first on PATH whose background start runs past the launch limit, which this home's copy of hub
+    lowers to 2 s. Every other call goes to the fake claude."""
+    path = os.path.join(home.plugin, "parts", "coordinator", "chats_cli.py")
+    with open(path, encoding="utf-8") as handle:
+        code = handle.read()
+    assert "LAUNCH_SECONDS = 30\n" in code
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(code.replace("LAUNCH_SECONDS = 30\n", "LAUNCH_SECONDS = 2\n"))
+    fake = shutil.which("claude", path=home.env["PATH"])
+    folder = os.path.join(home.root, "slow-start")
+    os.makedirs(folder)
+    script = os.path.join(folder, "claude")
+    with open(script, "w", encoding="utf-8") as handle:
+        handle.write(f"#!{sys.executable}\nimport os, sys, time\n"
+                     "if '--bg' in sys.argv[1:]:\n    time.sleep(60)\n"
+                     f"os.execv({fake!r}, [{fake!r}, *sys.argv[1:]])\n")
+    os.chmod(script, 0o755)
+    home.env["PATH"] = folder + os.pathsep + home.env["PATH"]
+
+
+def test_a_sub_hub_whose_start_runs_past_the_launch_limit_is_still_hubs_to_dispose_if_it_shows(home, chats, sleeper):
+    with given("HUB coordinates SHED and PORCH in GARDEN, and claude --bg is still running at the launch limit"):
+        background_home(home, chats, sleeper)
+        hub_chat(home)
+        slow_background_start(home)
+        rows = [chats.row("HUB", pid=os.getpid()), idle(chats, "SHED"), idle(chats, "PORCH")]
+        chats.set_listing(rows)
+    with when("HUB runs chats subhub GARDEN"):
+        slow = subhub(home, "GARDEN")
+    with then("the step says the start did not end in time, and how to close GARDEN if it shows"):
+        assert slow.returncode == 1
+        assert "The background start of GARDEN did not end within 2 s" in slow.stderr
+        assert "Run chats dispose GARDEN if it shows to close it and give its chats back." in slow.stderr
+    with when("GARDEN shows in the listing and the user says stop GARDEN before HUB's next prompt"):
+        chats.set_listing([*rows, idle(chats, "GARDEN", kind="background")])
         stopped = dispose(home, "GARDEN")
     with then("dispose takes GARDEN as HUB's chat and gives SHED and PORCH back"):
         assert "not a chat the coordinator started" not in stopped.stderr
