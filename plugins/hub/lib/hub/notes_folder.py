@@ -7,16 +7,24 @@ ledgers and memory.
 
 The copies keep one layout. setup/ holds CLAUDE.md, the rules, the skills and the output styles, projects/<name>/
 holds each project's ledger and memory notes, and each folder named in notes_folder.files goes under its own name,
-one level deep. Rules whose name ends in .work.md never go. Each copy opens with a mark line, after the front matter
-when the file has one, and the folder gets a README.
+one level deep. Files whose name ends in .work.md never go, nor Claude Code's synced skills, nor a file that a link
+leads to from outside its folder. A file that can not be read as UTF-8 text is skipped, and its copy stays as it was.
+Each copy opens with a mark line, after the front matter when the file has one, and the folder gets a README.
+Only the default Claude folder ~/.claude is copied, so a chat on a second one (CLAUDE_CONFIG_DIR) changes nothing.
+The folder setting is read from the user's own settings file only (resolve.USER_ONLY) and must be a full path.
 
 The state keeps, for each copy, its real file and a hash of the text hub last wrote there. A copy is written again
 only while it is missing or still holds that text, so an edit made in a copy is never lost. A copy whose real file is
-gone moves to notes_folder/removed/ in the state folder. One run at a time: a run that finds another going ends at
+gone, or that the folder setting no longer names, moves to notes_folder/removed/ in the state folder under a name no
+earlier one has, and a copy the user edited stays where it is. While the folder of the last run is missing, such as
+on a drive that is not mounted or after a rename, the state stays as it was. hub then still knows its own copies when
+the folder is back or the setting names its new place. hub never writes or moves through a link inside the
+notes folder. One run at a time: a run that finds another going ends at
 once, and the next run picks up what it missed.
 """
 import glob
 import hashlib
+import itertools
 import os
 import re
 import shutil
@@ -37,6 +45,8 @@ LOCK = "notes_folder.lock"
 TEXTS = os.path.join("hub", "texts")
 README = "README.md"
 COMPANY_RULES = ".work.md"
+SYNCED_SKILLS = "synced"  # Claude Code's own folder of skills it syncs from claude.ai
+UNREADABLE = object()  # what text_of gives for a file that can not be read as UTF-8 text
 NOTES_CLI = os.path.join(files.PARTS_DIR, "notes_folder", "notes_cli.py")
 FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
 
@@ -49,8 +59,14 @@ def md_files(folder, depth=None):
         return []
     patterns = [os.path.join(glob.escape(folder), "**", "*.md")] if depth is None else \
         [os.path.join(glob.escape(folder), *["*"] * level, "*.md") for level in range(depth + 1)]
-    found = {path for pattern in patterns for path in glob.glob(pattern, recursive=True) if os.path.isfile(path)}
+    found = {path for pattern in patterns for path in glob.glob(pattern, recursive=True)
+             if os.path.isfile(path) and inside(path, folder)}
     return sorted(os.path.relpath(path, folder) for path in found)
+
+
+def inside(path, folder):
+    """Whether path, with its links followed, is still inside folder."""
+    return os.path.realpath(path).startswith(os.path.realpath(folder) + os.sep)
 
 
 def under(folder, prefix, depth=None, keep=lambda name: True):
@@ -72,11 +88,11 @@ def project_name(folder_name):
 def setup_sources(claude, kinds):
     top = os.path.join(claude, "CLAUDE.md")
     rules = {**({os.path.join("setup", "CLAUDE.md"): top} if os.path.isfile(top) else {}),
-             **under(os.path.join(claude, "rules"), os.path.join("setup", "rules"),
-                     keep=lambda name: not name.endswith(COMPANY_RULES)),
+             **under(os.path.join(claude, "rules"), os.path.join("setup", "rules")),
              **under(os.path.join(claude, "output-styles"), os.path.join("setup", "output-styles"), depth=0)}
     return {**(rules if "rules" in kinds else {}),
-            **(under(os.path.join(claude, "skills"), os.path.join("setup", "skills")) if "skills" in kinds else {})}
+            **(under(os.path.join(claude, "skills"), os.path.join("setup", "skills"),
+                     keep=lambda name: not name.startswith(SYNCED_SKILLS + os.sep)) if "skills" in kinds else {})}
 
 
 def project_sources(claude, ledger_name, kinds):
@@ -115,12 +131,17 @@ def hubs_own(path, own):
     return any(path == entry or path.startswith(entry.rstrip(os.sep) + os.sep) for entry in own)
 
 
+def company(copy, path):
+    return copy.endswith(COMPANY_RULES) or os.path.basename(os.path.realpath(path)).endswith(COMPANY_RULES)
+
+
 def sources(claude, ledger_name, named, leave_out, kinds=frozenset(KIND_FLAGS), own=()):
     """{copy path inside the texts folder: real file} for every file that goes, of the kinds in kinds. Setup wins a
     clash of names. Paths in own are hub's install, not the user's texts, so they stay out."""
     every = {**named_sources(named), **project_sources(claude, ledger_name, kinds), **setup_sources(claude, kinds)}
     return {copy: path for copy, path in sorted(every.items())
-            if copy != README and not left_out(path, leave_out) and not hubs_own(path, own)}
+            if copy != README and not company(copy, path) and not left_out(path, leave_out)
+            and not hubs_own(path, own)}
 
 
 def listed(value, runs):
@@ -132,10 +153,19 @@ def listed(value, runs):
                    kinds, own)
 
 
+def default_claude():
+    """Whether this chat uses the default Claude folder ~/.claude, the only one whose texts are copied."""
+    return os.path.realpath(links.claude_dir()) == os.path.realpath(os.path.join(files.home(), ".claude"))
+
+
+def named_folder(value):
+    return str(value(FOLDER_FLAG) or "").strip()
+
+
 def folder_from(value):
-    """The notes folder that notes_folder.folder names, or None when it is empty."""
-    named = str(value(FOLDER_FLAG) or "").strip()
-    return os.path.abspath(os.path.expanduser(named)) if named else None
+    """The notes folder that notes_folder.folder names, or None when it is empty or not a full path."""
+    full = os.path.expanduser(named_folder(value))
+    return os.path.abspath(full) if os.path.isabs(full) else None
 
 
 def texts_folder(notes):
@@ -162,22 +192,55 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def text_of(path):
+    """A file's text, None when it is missing, or UNREADABLE when it can not be read as UTF-8 text."""
+    try:
+        return files.read_text(path)
+    except (OSError, UnicodeDecodeError):
+        return UNREADABLE
+
+
+def hubs_text(record, copy_now):
+    """Whether the copy still holds the text hub last wrote there."""
+    return isinstance(copy_now, str) and (record or {}).get("written") == digest(copy_now)
+
+
 def step_for(record, copy_now, wanted):
     """write, same or kept: kept when the copy holds text hub never wrote there, which is the user's edit."""
-    if copy_now is None or (copy_now != wanted and (record or {}).get("written") == digest(copy_now)):
+    if copy_now is None or (copy_now != wanted and hubs_text(record, copy_now)):
         return "write"
     return "same" if copy_now == wanted else "kept"
 
 
+def through_link(folder, copy):
+    """Whether the copy's path, from hub/ inside the notes folder down, goes through a link."""
+    notes = os.path.dirname(os.path.dirname(folder))
+    parts = os.path.join(TEXTS, copy).split(os.sep)
+    return any(os.path.islink(os.path.join(notes, *parts[:count])) for count in range(1, len(parts) + 1))
+
+
+def free_place(path):
+    """path, or the first name after it, such as "ui (2).md", that no file has yet."""
+    stem, end = os.path.splitext(path)
+    return next(place for place in itertools.chain([path], (f"{stem} ({number}){end}" for number in itertools.count(2)))
+                if not os.path.lexists(place))
+
+
 def moved_out(folder, copy):
-    """Move a copy whose real file is gone into the state folder. Returns where it went, or None."""
-    path = os.path.join(folder, copy)
-    if not os.path.isfile(path):
-        return None
-    place = files.state_path(os.path.join(REMOVED, copy))
+    """Move a copy into the state folder, next to any that moved out before. Returns where it went."""
+    place = free_place(files.state_path(os.path.join(REMOVED, copy)))
     os.makedirs(os.path.dirname(place), exist_ok=True)
-    shutil.move(path, place)
+    shutil.move(os.path.join(folder, copy), place)
     return place
+
+
+def leaving(folder, records, staying):
+    """Move out the copies in records that are not in staying: ([(copy, where it went)], [copies left in place]).
+    A copy the user edited stays where it is."""
+    present = [copy for copy in sorted(set(records) - set(staying))
+               if not through_link(folder, copy) and os.path.isfile(os.path.join(folder, copy))]
+    unedited = [copy for copy in present if hubs_text(records[copy], text_of(os.path.join(folder, copy)))]
+    return [(copy, moved_out(folder, copy)) for copy in unedited], [copy for copy in present if copy not in unedited]
 
 
 # a run
@@ -188,31 +251,52 @@ def saved(state):
     os.chmod(path, 0o600)
 
 
+def all_records(state):
+    """The state's copies with the README among them, as leaving() takes them."""
+    return {**state.get("copies", {}), README: {"written": state.get("readme")}}
+
+
 def copied(folder, wanted, mark_for, readme, now):
     state = files.read_json(files.state_path(STATE), None) or {}
-    before = state.get("copies", {}) if state.get("folder") == folder else {}
-    texts = {copy: files.read_text(path) for copy, path in wanted.items()}
-    wants = {copy: marked(text, mark_for(shown(wanted[copy]))) for copy, text in texts.items() if text is not None}
-    steps = {copy: step_for(before.get(copy), files.read_text(os.path.join(folder, copy)), text)
+    old = state.get("folder")
+    same = old == folder
+    old_gone = old is not None and not same and not os.path.isdir(old)  # such as a drive that is not mounted
+    moved, left = leaving(old, all_records(state), staying=()) if old and not same and not old_gone else ([], [])
+    if folder is None:
+        if old is not None and not old_gone:
+            saved({"folder": None, "copies": {}, "kept": [], "last_run": now, "stamps": {}})
+        return {"folder": None, "total": 0, "written": 0, "kept": [], "moved": moved, "left": left}
+    known = same or old_gone  # the records still tell hub's own text from an edit, wherever the copies are now
+    before = state.get("copies", {}) if known else {}
+    texts = {copy: text_of(path) for copy, path in wanted.items() if not through_link(folder, copy)}
+    wants = {copy: marked(text, mark_for(shown(wanted[copy]))) for copy, text in texts.items()
+             if isinstance(text, str)}
+    steps = {copy: step_for(before.get(copy), text_of(os.path.join(folder, copy)), text)
              for copy, text in wants.items()}
     written = [copy for copy, step in steps.items() if step == "write"]
     for copy in written:
         files.write_text(os.path.join(folder, copy), wants[copy])
-    if wants and files.read_text(os.path.join(folder, README)) != readme:  # no files to copy, no folder
+    readme_record = {"written": state.get("readme")} if known else None
+    readme_step = step_for(readme_record, text_of(os.path.join(folder, README)), readme) \
+        if wants and not through_link(folder, README) else "none"  # no files to copy, no README
+    if readme_step == "write":
         files.write_text(os.path.join(folder, README), readme)
-    moved = [(copy, place) for copy in sorted(set(before) - set(wants)) for place in [moved_out(folder, copy)] if place]
+    gone_moved, gone_left = leaving(folder, before, staying=wanted)  # a file hub could not read keeps its copy
     kept = sorted(copy for copy, step in steps.items() if step == "kept")
-    copies = {copy: {"source": wanted[copy],
-                     "written": before.get(copy, {}).get("written") if copy in kept else digest(text)}
-              for copy, text in wants.items()}
-    saved({"folder": folder, "copies": copies, "kept": kept, "last_run": now,
-           "stamps": stamps(wanted)})
-    return {"folder": folder, "total": len(wants), "written": len(written), "kept": kept, "moved": moved}
+    copies = {**{copy: before[copy] for copy in wanted if copy in before and copy not in wants},
+              **{copy: {"source": wanted[copy],
+                        "written": before.get(copy, {}).get("written") if copy in kept else digest(text)}
+                 for copy, text in wants.items()}}
+    saved({"folder": folder, "copies": copies, "kept": kept, "last_run": now, "stamps": stamps(wanted),
+           "readme": digest(readme) if readme_step in ("write", "same") else (readme_record or {}).get("written")})
+    return {"folder": folder, "total": len(wants), "written": len(written), "kept": kept,
+            "moved": moved + gone_moved, "left": left + gone_left}
 
 
 def run(folder, wanted, mark_for, readme, now):
-    """One run: copy each file in wanted into folder, move out the copies of gone files, and keep the README. Returns
-    a summary, or None when another run holds the lock."""
+    """One run: move hub's copies out of a folder the setting no longer names, copy each file in wanted into folder,
+    move out the copies of gone files, and keep the README. folder None only moves out. Returns a summary, or None
+    when another run holds the lock."""
     try:
         with files.locked(LOCK, wait=0):
             return copied(folder, wanted, mark_for, readme, now)
