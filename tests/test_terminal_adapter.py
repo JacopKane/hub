@@ -20,7 +20,7 @@ import pytest
 
 from conftest import PLUGIN, REPO
 from steps import and_, given, then, when
-from tmux_servers import server_name
+from tmux_servers import fresh_server_name
 
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
 from hub import sessions  # noqa: E402
@@ -61,7 +61,7 @@ def fakes(tmp_path, monkeypatch):
 def tmux_server():
     if REAL_TMUX is None:
         pytest.fail("tmux is missing; the test image and macOS CI both install it")
-    name = server_name("t")
+    name = fresh_server_name("t")  # the last test's server may still be ending under the old name
     yield name
     subprocess.run([REAL_TMUX, "-L", name, "kill-server"], capture_output=True)
 

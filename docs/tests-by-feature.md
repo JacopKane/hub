@@ -2035,7 +2035,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-267 scenarios.
+269 scenarios.
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2316,9 +2316,11 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a half typed line in a stopped chats tab never runs and an empty prompt still works
 - a script that waits for an answer in a stopped chats tab gets nothing typed
 - a long resume line reaches the shell whole or is not typed at all
+- a resume prompt with a line break comes back whole after the ctrl c
 - nothing is typed when the programs in the tab can not be read
 - a script that starts just after the first look gets no ctrl c
 - a shell that waits for the program it started is not named in place of that program
+- a shutdown keeps a tab whose job is between two commands at the first look
 - nothing is typed when the tab changed right before the ctrl c
 - a ctrl c that does not reach the tab gets no line typed after it
 - a script that starts while the tab is looked up or right after the quiet second gets no ctrl c
@@ -2745,7 +2747,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-55 scenarios.
+56 scenarios.
 
 `tests/test_cleanup_report.py`
 
@@ -2828,3 +2830,4 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a name with a number too large for a pid is left alone and the run goes on
 - a run that ignores sigint keeps its server until it ends
 - a server that does not end keeps its socket file for a later run
+- each fresh server name is new and still counts as this runs

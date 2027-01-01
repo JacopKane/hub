@@ -26,7 +26,7 @@ import pytest
 from conftest import REPO
 from steps import and_, given, then, when
 from test_restart import has_ended
-from tmux_servers import alive
+from tmux_servers import alive, fresh_server_name, run_pid
 
 REAL_TMUX = shutil.which("tmux")
 CHILD = os.path.join(REPO, "tests", "fixtures", "tmux_child_run.py")
@@ -289,3 +289,12 @@ def test_a_server_that_does_not_end_keeps_its_socket_file_for_a_later_run(socket
     with then("the server has ended, and its socket file is gone"):
         assert not sockets.running(dead)
         assert sockets.names() == []
+
+
+def test_each_fresh_server_name_is_new_and_still_counts_as_this_runs():
+    with given("tests ask for a fresh name for the same kind of server, more than ten times"):
+        names = [fresh_server_name("r") for _ in range(12)]
+    with then("no name comes back twice"):
+        assert len(set(names)) == len(names), names
+    with and_("each name has the suite's shape with this run's pid, so the run still ends those servers"):
+        assert {run_pid(name) for name in names} == {os.getpid()}, names

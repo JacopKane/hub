@@ -390,6 +390,8 @@ SHELLS = sessions.SHELLS | {"tcsh", "csh"}
 # A shell without one, such as dash or Debian's sh, reads through the terminal's own line buffer, which cuts a line
 # past MAX_CANON: 1,024 bytes on macOS (measured with dash) and 4,096 on Linux.
 LINE_EDITORS = {"bash", "zsh", "fish", "sh"}
+ANSI_QUOTES = {"bash", "zsh", "ksh"}  # shells that read $'\n' as a line break
+MAC_SH = "/var/select/sh"  # on macOS, /bin/sh runs the shell this link names
 CUT_LINE = 1000 if sys.platform == "darwin" else 4000  # the longest resume line typed into such a shell
 COMMAND_OPTION = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")  # -c, also joined with other options, as in -lc or -euxc
 # A shell option that takes the next word as its value, such as -o pipefail or --rcfile x
@@ -1141,15 +1143,30 @@ def another_program(words):
     return f"nothing was typed because another program runs in its tab ({program_name(words)})"
 
 
-def line_editor(words):
-    """Whether a shell at its prompt reads a typed line with its own line editor. sh counts by what it really is,
-    so a sh that is dash, as on Debian, has none."""
+def real_shell(words):
+    """The name of the shell with this command line. sh counts by what it really is, such as dash on Debian, or on
+    macOS the shell that /var/select/sh names."""
     name = shell_name(words)
-    if name == "sh":
-        path = words[0].lstrip("-")
-        path = path if os.path.isabs(path) else shutil.which("sh")
-        name = os.path.basename(os.path.realpath(path)) if path else name
-    return name in LINE_EDITORS
+    if name != "sh":
+        return name
+    path = words[0].lstrip("-")
+    path = os.path.realpath(path if os.path.isabs(path) else shutil.which("sh") or "/bin/sh")
+    if path == "/bin/sh" and os.path.islink(MAC_SH):
+        path = os.path.realpath(MAC_SH)
+    return os.path.basename(path)
+
+
+def line_editor(words):
+    """Whether a shell at its prompt reads a typed line with its own line editor. A sh that is dash has none."""
+    return real_shell(words) in LINE_EDITORS
+
+
+def one_line(command, words):
+    """The resume line with each line break typed as '$'\\n'', for a shell that reads $'...', so the shell gets a
+    single line. Typed right after the Ctrl-C, a line with a raw line break lost part of its text in bash in 10 to 30
+    percent of tries, and bash stayed at its "> " prompt. shlex.quote puts every line break of a resume line inside
+    single quotes, which this needs."""
+    return command.replace("\n", "'$'\\n''") if words and real_shell(words) in ANSI_QUOTES else command
 
 
 def started_from_shell(pid):
@@ -1904,11 +1921,12 @@ def lasting_shell_job(row):
 
     A shell's prompt runs short commands of its own, such as hostname or git. So a job that is seen is looked
     for again, and None comes only once no job was seen for a whole second, or half of a shorter CLOSE_WAIT.
-    A job that starts one short command after another is never gone that long.
+    A job that starts one short command after another is never gone that long. The first look counts too,
+    since it can fall between two commands of such a job.
     """
-    job = shell_job_in_tab(row)
-    quiet, end = None, time.time() + CLOSE_WAIT
-    while job:
+    job, start = shell_job_in_tab(row), time.time()
+    quiet, end = (None if job else start), start + CLOSE_WAIT
+    while True:
         time.sleep(min(0.2, POLL))
         seen, now = shell_job_in_tab(row), time.time()
         if seen:
@@ -1918,8 +1936,7 @@ def lasting_shell_job(row):
             if now - quiet >= min(1, CLOSE_WAIT / 2):
                 return None
         if now >= end:
-            break
-    return job
+            return job
 
 
 def other_chat_in_tab(row):
@@ -3233,6 +3250,7 @@ class Run:
         program, shell = found
         if program:
             return TAB_GONE if self.tab_closed(row) else another_program(program)
+        command = one_line(command, shell)
         if not (shell and line_editor(shell)) and len(command.encode()) > CUT_LINE:
             return ("nothing was typed because its resume line is too long for the shell in its tab "
                     f"({shell_name(shell) if shell else 'unknown'})")

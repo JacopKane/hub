@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -40,7 +41,7 @@ from conftest import PLUGIN
 from dialogs import _send
 from steps import and_, given, then, when
 from test_restart import REAL_TMUX, World, record_path, run_log, set_busy, wait_for  # noqa: F401
-from tmux_servers import server_name
+from tmux_servers import fresh_server_name
 
 RESTART_FILE = os.path.join(PLUGIN, "parts", "restart", "restart.py")
 IDLE = f"chat WEB\n\n{'-' * 30}\n❯ \n{'-' * 30}\n? for shortcuts\n"
@@ -542,8 +543,13 @@ def a_row(**extra):
     return row
 
 
-def make_run(monkeypatch, tmp_path, *, terminal=None, row_now, upgrade=False, other=None, front=None, job=None):
-    """A Run with the resume path's neighbours stubbed, so only the code under test runs."""
+def make_run(monkeypatch, tmp_path, *, terminal=None, row_now, upgrade=False, other=None, front=None, job=None,
+             jobs_from_listing=False):
+    """A Run with the resume path's neighbours stubbed, so only the code under test runs.
+
+    jobs_from_listing: read the shell's jobs from the stub terminal's process listing, as the real restart does,
+    instead of using job.
+    """
     restart = load()
     monkeypatch.setattr(restart, "POLL", 0.01)
     monkeypatch.setattr(restart, "RESUME_WAIT", 0.1)
@@ -554,7 +560,8 @@ def make_run(monkeypatch, tmp_path, *, terminal=None, row_now, upgrade=False, ot
     monkeypatch.setattr(restart, "other_chat_in_tab", other if callable(other) else (lambda row: other))
     if front is not None:
         monkeypatch.setattr(restart, "program_in_front", front if callable(front) else (lambda row: front))
-    monkeypatch.setattr(restart, "shell_job_in_tab", lambda row: job)
+    if not jobs_from_listing:
+        monkeypatch.setattr(restart, "shell_job_in_tab", lambda row: job)
     run = restart.Run(argparse.Namespace(upgrade=upgrade, shutdown=False), str(tmp_path), {})
     run.prompt = lambda row, note: "the resume prompt"
     run.row_now = row_now
@@ -891,11 +898,12 @@ class Pane:
     """One shell in a private tmux server that the scenario starts and ends."""
 
     def __init__(self, shell, folder):
-        self.server = server_name("e")
+        self.server = fresh_server_name("e" + shell)  # a name no earlier scenario in this run used
         words = [shell, "-f"] if shell == "zsh" else [shell]  # -f: no first-run setup question in a fresh HOME
-        subprocess.run([REAL_TMUX, "-L", self.server, "-f", os.devnull, "new-session", "-d", "-s", "garden",
-                        "-x", "200", "-y", "40", "env", "-i", f"HOME={folder}", "PATH=/usr/bin:/bin", "PS1=$ ",
-                        *words], check=True)
+        started = subprocess.run([REAL_TMUX, "-L", self.server, "-f", os.devnull, "new-session", "-d", "-s", "garden",
+                                  "-x", "200", "-y", "40", "env", "-i", f"HOME={folder}", "PATH=/usr/bin:/bin",
+                                  "PS1=$ ", *words], capture_output=True, text=True)
+        assert started.returncode == 0, f"tmux new-session failed ({started.returncode}): {started.stderr.strip()}"
         self.pane, self.tty = self.tmux("display-message", "-p", "-t", "garden", "#{pane_id} #{pane_tty}").split()
 
     def tmux(self, *words):
@@ -954,6 +962,46 @@ def test_a_long_resume_line_reaches_the_shell_whole_or_is_not_typed_at_all(monke
         assert (result is True) == restart.line_editor([shell]), result
 
 
+def written(path, seconds=30):
+    """The text a typed line wrote to path, or None when the line never ran within the wait.
+
+    The line writes to a side file and then moves it to path, so path is complete the moment it appears.
+    """
+    end = time.time() + seconds
+    while time.time() < end and not path.exists():
+        time.sleep(0.05)
+    return path.read_text() if path.exists() else None
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "zsh"])
+def test_a_resume_prompt_with_a_line_break_comes_back_whole_after_the_ctrl_c(monkeypatch, tmp_path, pane, shell):
+    if not shutil.which(shell):
+        pytest.skip(f"{shell} is not installed here, as in the Linux test image for zsh")
+    # A frost timer's prompt keeps its line break, and the resume line holds it inside its quotes. Typed right after
+    # the Ctrl-C, bash lost part of such a line in 10 to 30 percent of tries and stayed at its "> " prompt.
+    prompt = "Frost timer, every 30 minutes:\n" + "check the shop repo's build " * 40 + "\nand report back."
+    tries = 12
+    with given(f"SHED's tab is an empty {shell} prompt, and SHED's resume prompt has line breaks and a quote"):
+        tab = pane(shell)
+        wait_for(lambda: "$" in tab.tmux("capture-pane", "-p", "-t", tab.pane), "the prompt")
+        restart, run = real_run(monkeypatch, tmp_path, tab.server)
+        typed, type_into = [], restart.terminal.type_into
+        monkeypatch.setattr(restart.terminal, "type_into",
+                            lambda location, text, enter=True: typed.append(text) or type_into(location, text, enter))
+        reads_ansi_quotes = subprocess.run([shell, "-c", "echo $BASH_VERSION$ZSH_VERSION"], capture_output=True,
+                                           text=True).stdout.strip() != ""
+    with when(f"its resume line is typed there {tries} times, each right after its Ctrl-C, as a restart types it"):
+        got = []
+        for attempt in range(tries):
+            out = tmp_path / f"prompt-{attempt}"
+            result = run.type_resume(tab.row(), f"printf %s {shlex.quote(prompt)} > {out}.part && mv {out}.part {out}")
+            got.append((result, written(out)))
+    with then("the shell runs every line, and each one gives back the prompt byte for byte"):
+        assert got == [(True, prompt)] * tries, [(result, text and len(text)) for result, text in got]
+    with and_("bash and zsh get the line breaks as $'\\n', so what is typed is one line with no raw line break in it"):
+        assert all(("\n" not in text) == reads_ansi_quotes for text in typed), typed[0]
+
+
 def test_nothing_is_typed_when_the_programs_in_the_tab_can_not_be_read(monkeypatch, tmp_path):
     with given("SHED's tab is open, but the listing of its programs comes back empty, as when ps fails"):
         terminal = BusyTerminal()
@@ -1005,6 +1053,52 @@ def test_a_shell_that_waits_for_the_program_it_started_is_not_named_in_place_of_
         with then("the tab is left open, and the note names that program too"):
             assert note == f"; its tab was left open, because {named} runs in front in it", note
             assert terminal.closed == []
+
+
+class JobTerminal(StubTerminal):
+    """A tab with only its shell in front, whose shell's jobs come from a list of looks.
+
+    Each look at all the tty's processes takes the next listing from looks, and the last one repeats.
+    """
+
+    def __init__(self, looks):
+        super().__init__()
+        self.looks = list(looks)
+        self.seen = 0
+
+    def processes_on(self, tty, foreground=False, parents=False):
+        if foreground:
+            return super().processes_on(tty, foreground, parents)
+        listed = self.looks[min(self.seen, len(self.looks) - 1)]
+        self.seen += 1
+        return listed if parents else [(pid, words) for pid, _parent, words in listed]
+
+
+def test_a_shutdown_keeps_a_tab_whose_job_is_between_two_commands_at_the_first_look(monkeypatch, tmp_path):
+    shell, loop = (1, 0, ["-sh"]), (5, 1, ["-sh"])  # the tab's shell, and the job it started: a while loop
+    sleep = (6, 5, ["sleep", "0.3"])  # one short command the loop runs after another
+    with given("SHED's shell runs a loop job, and the first look comes between two of its commands"):
+        terminal = JobTerminal([[shell, loop], [shell, loop, sleep]])
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None,
+                                jobs_from_listing=True)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 1)
+        row = a_row(name="SHED", session=SESSIONS["SHED"])
+    with when("a shutdown would close its tab"):
+        note = run.close_tab(row)
+    with then("the shutdown looks again, sees the loop's next command, and leaves the tab open, so the job keeps "
+              "running"):
+        assert note == "; its tab was left open, because a job started from its shell still runs there (sleep)", note
+        assert terminal.closed == [] and terminal.seen > 2
+    with given("GARDEN's shell has a loop job too, but none of its commands shows at any look"):
+        terminal = JobTerminal([[shell, loop]])
+        restart, run = make_run(monkeypatch, tmp_path, terminal=terminal, row_now=lambda row: None,
+                                jobs_from_listing=True)
+        monkeypatch.setattr(restart, "CLOSE_WAIT", 1)
+    with when("a shutdown would close its tab"):
+        note = run.close_tab(a_row(name="GARDEN", session=SESSIONS["GARDEN"]))
+    with then("its tab is closed once nothing ran there for the whole quiet span"):
+        assert note == "; its tab was closed", note
+        assert len(terminal.closed) == 1 and terminal.seen > 2
 
 
 def test_nothing_is_typed_when_the_tab_changed_right_before_the_ctrl_c(monkeypatch, tmp_path):
