@@ -12,6 +12,8 @@ from conftest import DASH, FLAGS_PAGE, PLUGIN
 from steps import and_, given, then, when
 
 LINE = os.path.join(PLUGIN, "parts", "coordinator", "text", "question_guard.md")
+NOTICE = os.path.join(PLUGIN, "parts", "coordinator", "text", "urgent_notice.md")
+NOTICE_FILLED = "GARDEN sent an urgent message. LOBBY has a question open, so the message waits until you answer it."
 FILLED = ("LOBBY is the coordinator and it is live, so questions to the user go through it. Do not open a dialog "
           "here. Send LOBBY the whole question with SendMessage, at address uds:lobby.sock. Include its context, "
           "the lines of code, every option with what it leads to, and your recommendation. If the user is waiting "
@@ -23,7 +25,9 @@ VALUE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 PRIVATE_PATH = re.compile(r"~/|/Users/|/home/|/tmp/|/var/(?:folders)/")
 COORDINATOR_ROW = ("| coordinator | One chat you talk to, which forwards work and relays questions. It starts when "
                    "you name a chat HUB with /rename HUB. While it runs, other chats send their questions to it and "
-                   "open no dialog of their own. Say \"turn off the question guard\" to stop that. An update turns "
+                   "open no dialog of their own. Say \"turn off the question guard\" to stop that. When a chat sends "
+                   "it an urgent message while it has a question open, your Mac shows a notification that names the "
+                   "chat, on macOS only. Say \"turn off the urgent notice\" to stop that. An update turns "
                    "it on too, unless you had turned it off. When it asks you to merge, push or delete because of "
                    "a result such as passing checks, it names its check, or the question shows a \"Not checked\" "
                    "notice. When you type the name of a row that waits on you, such as \"deck order: swap it\", hub "
@@ -77,6 +81,18 @@ def test_the_question_guard_line_sends_the_whole_question_to_the_coordinator():
         assert DASH not in line and not PRIVATE_PATH.search(line)
     with and_("filled in, it reads as the agreed line"):
         assert line.strip().format(name="LOBBY", address="uds:lobby.sock", urgent="[urgent]") == FILLED
+
+
+def test_the_urgent_notice_names_the_chats_and_never_the_message():
+    with when("the urgent notice's line is read"):
+        line = read(NOTICE)
+    with then("it is one line that fills only the sending chat and the coordinator's name"):
+        assert line.endswith("\n") and "\n" not in line[:-1]
+        assert VALUE.findall(line) == ["chat", "name"]
+    with and_("it has no em dash and no home or temp folder path"):
+        assert DASH not in line and not PRIVATE_PATH.search(line)
+    with and_("filled in, it reads as the agreed line"):
+        assert line.strip().format(chat="GARDEN", name="LOBBY") == NOTICE_FILLED
 
 
 def test_the_flags_page_says_other_chats_send_questions_to_the_coordinator_and_how_to_stop_it():
