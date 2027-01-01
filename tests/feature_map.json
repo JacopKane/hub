@@ -240,6 +240,7 @@
 "tests/test_topics.py": ["coordinator"],
 "tests/test_two_settings_folders.py": ["core"],
 "tests/test_two_windows.py": ["chat_board", "task_list"],
+"tests/test_urgent_notice.py": ["coordinator"],
 "tests/test_user_picture.py": ["learn"],
 "tests/test_verify_claims.py": ["coordinator"],
 "tests/test_voice_texts.py": ["sweep"],

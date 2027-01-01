@@ -880,7 +880,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-445 scenarios.
+449 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1224,6 +1224,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_question_guard_texts.py`
 
 - the question guard line sends the whole question to the coordinator
+- the urgent notice names the chats and never the message
 - the flags page says other chats send questions to the coordinator and how to stop it
 
 `tests/test_question_look_back.py`
@@ -1424,6 +1425,12 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - more open topics than squares still look different
 - odd names and a broken list never lose a topic
 - the status rules come with the coordinator and the style and each turns off alone
+
+`tests/test_urgent_notice.py`
+
+- an urgent or timed message to the coordinator while it has a question open shows one notice
+- an urgent message to one window of the coordinator gives no notice for a question in its other window
+- the notice stays quiet for a crashed coordinator a prompt from an agent the switches off or no coordinator
 
 `tests/test_verify_claims.py`
 
