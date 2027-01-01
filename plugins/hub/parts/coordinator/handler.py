@@ -96,6 +96,13 @@
   Remote Control one, is skipped, because the coordinator passes rules
   between chats. It moved here from a removed part, and files.MOVED_FLAGS
   carries the value an older install set there over to this switch.
+- urgent_notice: when a main chat's message to the live coordinator goes
+  through, starts with [urgent] or names a step that runs out, and the
+  coordinator has a question dialog or a main-thread permission prompt open,
+  the Mac shows one notification that names the sending chat. The message
+  words never go into it. It runs in the sender's hook, because Claude Code
+  holds the message back from the coordinator until the dialog closes. A
+  message sent to one window's inbox counts only a dialog in that window.
 
 Calls from a subagent carry agent_id and are left alone, except a Bash
 launch of a new named chat by the coordinator's own agents, which
@@ -154,6 +161,7 @@ VERIFY = f"{PART}.verify_claims"
 RESUME_FIRST = f"{PART}.resume_first"
 IDLE = f"{PART}.idle_sweep"
 BROADCAST = f"{PART}.broadcast"
+URGENT_NOTICE = f"{PART}.urgent_notice"
 ROADMAP = f"{PART}.roadmap"
 # Words that mark a message as one that carries a rule, a correction or a fact others need.
 RULE = re.compile(
@@ -1684,6 +1692,79 @@ def broadcast(hook_input, flags, answer):
     answer.add_context(text(flags, "broadcast"))
 
 
+def urgent_words(message):
+    """Whether a message's first line starts with the urgent mark, in any case, or it names a step that runs out."""
+    lines = message.strip().splitlines()
+    first_line = lines[0].strip() if lines else ""
+    return first_line.lower().startswith(URGENT) or bool(timed_steps.time_phrase(message))
+
+
+def addresses_of(data):
+    """The inbox addresses of a record: its own and each window's."""
+    windows = [entry.get("address") for entry in sessions.windows_of(data)]
+    return {address for address in [data.get("address"), *windows] if address}
+
+
+def inbox_address(target):
+    """The inbox address a SendMessage `to` names, or None for a name or a session id."""
+    return target[len("uds:"):] if target.startswith("uds:") else None
+
+
+def to_live_coordinator(target, flags, live):
+    """Whether a SendMessage `to` names a live coordinator: an inbox of one of its windows, its session or its name."""
+    address = inbox_address(target)
+    return any((address in addresses_of(data)) if address else target == data.get("session") for data in live) or (
+        bool(live) and sessions.same_name(target, coordinator_name(flags)))
+
+
+def window_at(address, live):
+    """The id of the live coordinator window with this inbox address, in the form tasks keep. None when the target
+    is not an inbox or no listed window has it."""
+    windows = [entry for data in live for entry in sessions.windows_of(data) if entry.get("address") == address]
+    return sessions.window_id(windows[0]) if address and windows else None
+
+
+def holds_messages(task, owners, window):
+    """Whether an open task is a dialog that holds a coordinator's messages back: a question in any thread, or a
+    permission prompt of its main thread. With a window, only a dialog of that window holds them, and a task that
+    kept no window counts for every window."""
+    kind = (task.get("source") or {}).get("type")
+    owner = task.get("owner") or {}
+    return (task.get("kind") == "question" and task.get("state") == "waiting_on_you"
+            and owner.get("session") in owners and (window is None or owner.get("window") in (None, window))
+            and (kind == "question" or (kind == "permission" and not task.get("opened_by"))))
+
+
+def urgent_notice(hook_input, flags, answer):
+    """After a main chat's urgent message to the live coordinator went through, while a dialog holds it back, show
+    one Mac notification that names the chat. The message words never go into it."""
+    tool_input = hook_input.get("tool_input")
+    if not (flags.runs(URGENT_NOTICE) and flags.runs("task_list") and isinstance(tool_input, dict)):
+        return
+    message, target = tool_input.get("message"), tool_input.get("to")
+    if not (isinstance(message, str) and isinstance(target, str) and urgent_words(message)):
+        return
+    response = hook_input.get("tool_response")
+    if not (isinstance(response, dict) and response.get("success") is True):
+        return
+    live = sessions.live_coordinators()
+    if not to_live_coordinator(target, flags, live):
+        return
+    if (sessions.record(hook_input.get("session_id")) or {}).get("coordinator"):
+        return
+    from hub import tasks
+    owners = {data.get("session") for data in live}
+    window = window_at(inbox_address(target), live)
+    if not any(holds_messages(task, owners, window)
+               for task in tasks.Store(files.state_path("task_list")).open_tasks()):
+        return
+    from hub.adapters import terminal
+    answer.signal(URGENT_NOTICE, "noted")
+    name = coordinator_name(flags)
+    chat = sessions.name_of(hook_input, use_listing=False) or "A chat"
+    terminal.notify(name, text(flags, "urgent_notice", chat=chat, name=name))
+
+
 def typed_skill(prompt):
     return isinstance(prompt, str) and prompt.strip().split(" ", 1)[0] in ("/" + SKILL, "/hub:" + PART)
 
@@ -1756,6 +1837,7 @@ def handle(event, hook_input, flags, answer):
             sessions.update(session, subhub_loaded=True)
         if tool == "SendMessage":
             broadcast(hook_input, flags, answer)
+            logged(URGENT_NOTICE, urgent_notice, hook_input, flags, answer)
         if tool == "AskUserQuestion":
             logged(f"{PART}.task_sweep", note_dialog_closes, hook_input, flags)
             logged(ROADMAP, cleanup_closes, hook_input, flags)
