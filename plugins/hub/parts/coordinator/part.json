@@ -120,6 +120,9 @@
      "does": "While the coordinator runs, a main chat that sends an agent a message with a new rule in it gets one line that asks it to add the rule to its section of the project ledger and pass it to every other running agent. A message to another chat or session, and a subagent's message, get nothing."},
     {"id": "question_guard", "kind": "behavior", "default": "on", "text": "text/question_guard.md", "cost": "none",
      "does": "While the coordinator is live, a question dialog in another chat goes to the coordinator instead."},
+    {"id": "urgent_notice", "kind": "behavior", "default": "on", "text": "text/urgent_notice.md", "cost": "none",
+     "needs": ["task_list"],
+     "does": "When a chat sends the coordinator an urgent message, or one about a step that runs out, while the coordinator has a question or a permission prompt open, your Mac shows one notification that names the chat. It never shows the message. This works on macOS only."},
     {"id": "return_focus", "kind": "behavior", "default": "on", "needs": ["restart"], "cost": "none",
      "does": "When hub closes the tab or pane the user sees, the view goes back to the coordinator chat, but only while one coordinator runs. hub sends iTerm no activate."},
     {
