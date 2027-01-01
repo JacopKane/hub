@@ -2746,7 +2746,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-55 scenarios.
+56 scenarios.
 
 `tests/test_cleanup_report.py`
 
@@ -2829,3 +2829,4 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a name with a number too large for a pid is left alone and the run goes on
 - a run that ignores sigint keeps its server until it ends
 - a server that does not end keeps its socket file for a later run
+- each fresh server name is new and still counts as this runs

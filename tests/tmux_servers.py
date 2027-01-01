@@ -14,6 +14,7 @@ Only names of exactly this shape are touched, and only when the pid in the
 name is not alive, or is this run's own. The default server and every other
 name are left alone.
 """
+import itertools
 import os
 import re
 import shutil
@@ -23,12 +24,24 @@ import sys
 
 REAL_TMUX = shutil.which("tmux")
 NAME_SHAPE = re.compile(r"zzt(?:est)?([0-9]+)[a-z]*")
+FRESH_NAMES_GIVEN = itertools.count()
 
 
 def server_name(letters):
     """The name for a private tmux server of this run, such as zzt4242r for "r"."""
     assert re.fullmatch("[a-z]+", letters), letters
     return f"zzt{os.getpid()}{letters}"
+
+
+def fresh_server_name(letters):
+    """A server name that no earlier call in this run gave, such as zzt4242rxa, then zzt4242rxb, for "r".
+
+    kill-server returns before the old server is gone. A test that starts its server under the name
+    the test before it used can reach the dying server and fail with "server exited unexpectedly".
+    The count is written in letters, since a digit would run into the pid in the name.
+    """
+    count_in_letters = "".join(chr(ord("a") + int(digit)) for digit in str(next(FRESH_NAMES_GIVEN)))
+    return server_name(f"{letters}x{count_in_letters}")
 
 
 def socket_folder():
