@@ -232,8 +232,9 @@ def typed_step(alarm):
 
 
 def with_buttons(alarm):
-    """The alarm as a chat draws it: each action it offers becomes a button that runs alarm act. Open prints the
-    chat's card in the transcript, so the mod shows what it prints. typed is the step that closes it as words."""
+    """The alarm as a chat draws it: each action it offers becomes a button that runs alarm act. Open brings the
+    chat's tab to the front or prints the alarm in full, so the mod shows what it prints. typed is the step that
+    closes it as words."""
     return dict(alarm, buttons=[{"action": action, "label": label(alarm, action),
                                  "args": ["alarm", "act", alarm["id"], action], "prints": action == OPEN}
                                 for action in row_actions(alarm)], typed=typed_step(alarm))
@@ -336,12 +337,14 @@ def wanted_alarm(alarm_id, source, kind, level, text, chat, detail, actions, sub
     if (actions or subject is not None) and not (isinstance(subject, str) and SUBJECT.fullmatch(subject)):
         raise Refused("an alarm's subject holds only letters, digits, - and _")
     return {"id": alarm_id, "source": source, "kind": kind, "level": level, "chat": chat,
-            "text": files.one_line(text)[:TEXT_CELLS], "detail": None if detail is None else str(detail),
+            "text": files.one_line(text)[:TEXT_CELLS],
+            "full_text": files.one_line(text) if len(files.one_line(text)) > TEXT_CELLS else None,
+            "detail": None if detail is None else str(detail),
             "actions": actions + ([LATER] if level == "blocked" else []),
             "check": {SOURCES[source]["subject"]: subject} if subject is not None else {}}
 
 
-SAME_FIELDS = ("source", "kind", "level", "chat", "text", "detail", "actions", "check", "ends_at")
+SAME_FIELDS = ("source", "kind", "level", "chat", "text", "full_text", "detail", "actions", "check", "ends_at")
 
 
 def raised(alarms, wanted, ends_at, now, parts):
@@ -473,7 +476,7 @@ def step_for(alarm, action):
     if action == DISMISS:
         return ["alarm", "dismiss", alarm["id"]]
     if action == OPEN:
-        return ["board", "show", chat_session(alarm)]
+        return ["alarm", OPEN, alarm["id"]]
     if action == LATER:
         if alarm["level"] != "blocked":
             raise Refused(f"Later is only for a blocked alarm, and {alarm['id']} is {alarm['level']}")
@@ -556,6 +559,68 @@ def coordinator_check(flags):
     changed = raise_alarm(COORDINATOR_DOWN_ID, COORDINATOR_SOURCE, "no_coordinator", "error", text,
                           ends_at=now + LIFETIME_HOURS * 3600 if half_over else None)
     return text if changed and had is None else None
+
+
+# Open: the words it prints. Open brings the alarm's chat to the front, or shows the alarm in full.
+
+MEANINGS = {
+    "blocked": "Blocked means a job waits for you and does not go on until you choose.",
+    "error": "Error means something hub runs failed. It stays until the cause is gone or you dismiss it.",
+    "warning": "Warning means something may need a look. Nothing has stopped.",
+}
+OPEN_MOVED_TEXT = "hub brought the chat {name} to the front."
+OPEN_IN_FRONT_TEXT = "The chat {name} is in front already, so here is the alarm in full."
+OPEN_NO_TAB_TEXT = "The chat {name} has no tab hub can bring to the front, so here is the alarm in full."
+OPEN_UNNAMED_CHAT = "the alarm names"
+OPEN_DISMISS_TEXT = "/{command} alarm dismiss {code} dismisses it in every chat."
+
+
+def in_full(alarm):
+    """The lines that tell the whole alarm: its full text, its cause, what its level means and, when it has
+    Dismiss, the words that dismiss it."""
+    from . import doctor
+
+    command = doctor.command_in_use() or doctor.WANTED_COMMAND
+    code = code_of(alarm["id"])
+    lines = [f"{MARKS[alarm['level']]} {alarm.get('full_text') or alarm['text']}"]
+    lines += [alarm["detail"]] if alarm.get("detail") else []
+    lines += [MEANINGS[alarm["level"]]]
+    lines += [OPEN_DISMISS_TEXT.format(command=command, code=code)] if DISMISS in row_actions(alarm) else []
+    return lines
+
+
+def focused_chat(alarm):
+    """Bring the tab or pane of the chat the alarm names to the front. Returns "moved" when it did, "in front"
+    when that chat is in front already, else None."""
+    from .adapters import terminal
+
+    record = sessions.record(chat_session(alarm) or "")
+    if not sessions.is_alive(record):
+        return None
+    location = terminal.locate(record, os.environ.get("HUB_TMUX_SERVER"))
+    if location is None:
+        return None
+    if terminal.in_front(location):
+        return "in front"
+    return "moved" if terminal.focus(location) else None
+
+
+def opened(alarm_id, now=None):
+    """alarm open, the step behind an alarm's Open button. When the chat it names runs in a tab or pane hub can
+    find, that tab comes to the front and one line says so. Otherwise it prints the alarm in full, after one line
+    that says why no tab moved. It changes nothing in the store. Raises Refused when no open alarm has the id."""
+    now = clock.epoch() if now is None else now
+    alarm = find(open_alarms(now), alarm_id)
+    if alarm is None:
+        raise Refused(f"no open alarm named {alarm_id}")
+    name = files.one_line((alarm.get("chat") or {}).get("name") or "") or OPEN_UNNAMED_CHAT
+    found = focused_chat(alarm) if chat_session(alarm) else None
+    if found == "moved":
+        print(OPEN_MOVED_TEXT.format(name=name), flush=True)
+        return 0
+    why = (OPEN_IN_FRONT_TEXT if found == "in front" else OPEN_NO_TAB_TEXT).format(name=name)
+    print("\n".join([why, *in_full(alarm)]), flush=True)
+    return 0
 
 
 # the band's view: the screen block every chat draws
