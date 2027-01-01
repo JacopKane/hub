@@ -2035,7 +2035,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## restart
 
-268 scenarios.
+269 scenarios.
 
 `tests/test_chats_doctor.py`, 1 scenario, listed under [coordinator](#coordinator).
 
@@ -2316,6 +2316,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - a half typed line in a stopped chats tab never runs and an empty prompt still works
 - a script that waits for an answer in a stopped chats tab gets nothing typed
 - a long resume line reaches the shell whole or is not typed at all
+- a resume prompt with a line break comes back whole after the ctrl c
 - nothing is typed when the programs in the tab can not be read
 - a script that starts just after the first look gets no ctrl c
 - a shell that waits for the program it started is not named in place of that program

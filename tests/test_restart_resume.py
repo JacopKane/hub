@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -40,7 +41,7 @@ from conftest import PLUGIN
 from dialogs import _send
 from steps import and_, given, then, when
 from test_restart import REAL_TMUX, World, record_path, run_log, set_busy, wait_for  # noqa: F401
-from tmux_servers import server_name
+from tmux_servers import fresh_server_name
 
 RESTART_FILE = os.path.join(PLUGIN, "parts", "restart", "restart.py")
 IDLE = f"chat WEB\n\n{'-' * 30}\n❯ \n{'-' * 30}\n? for shortcuts\n"
@@ -897,9 +898,7 @@ class Pane:
     """One shell in a private tmux server that the scenario starts and ends."""
 
     def __init__(self, shell, folder):
-        # One server name per shell. kill-server returns before the old server is gone, so the next shell's
-        # new-session on the same name can reach the dying server and fail with "server exited unexpectedly".
-        self.server = server_name("e" + shell)
+        self.server = fresh_server_name("e" + shell)  # a name no earlier scenario in this run used
         words = [shell, "-f"] if shell == "zsh" else [shell]  # -f: no first-run setup question in a fresh HOME
         started = subprocess.run([REAL_TMUX, "-L", self.server, "-f", os.devnull, "new-session", "-d", "-s", "garden",
                                   "-x", "200", "-y", "40", "env", "-i", f"HOME={folder}", "PATH=/usr/bin:/bin",
@@ -961,6 +960,46 @@ def test_a_long_resume_line_reaches_the_shell_whole_or_is_not_typed_at_all(monke
     with and_("a shell with its own line editor takes the whole line, and one without, such as dash, or sh where it "
               "is dash as on Debian, gets none of it"):
         assert (result is True) == restart.line_editor([shell]), result
+
+
+def written(path, seconds=30):
+    """The text a typed line wrote to path, or None when the line never ran within the wait.
+
+    The line writes to a side file and then moves it to path, so path is complete the moment it appears.
+    """
+    end = time.time() + seconds
+    while time.time() < end and not path.exists():
+        time.sleep(0.05)
+    return path.read_text() if path.exists() else None
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "zsh"])
+def test_a_resume_prompt_with_a_line_break_comes_back_whole_after_the_ctrl_c(monkeypatch, tmp_path, pane, shell):
+    if not shutil.which(shell):
+        pytest.skip(f"{shell} is not installed here, as in the Linux test image for zsh")
+    # A frost timer's prompt keeps its line break, and the resume line holds it inside its quotes. Typed right after
+    # the Ctrl-C, bash lost part of such a line in 10 to 30 percent of tries and stayed at its "> " prompt.
+    prompt = "Frost timer, every 30 minutes:\n" + "check the shop repo's build " * 40 + "\nand report back."
+    tries = 12
+    with given(f"SHED's tab is an empty {shell} prompt, and SHED's resume prompt has line breaks and a quote"):
+        tab = pane(shell)
+        wait_for(lambda: "$" in tab.tmux("capture-pane", "-p", "-t", tab.pane), "the prompt")
+        restart, run = real_run(monkeypatch, tmp_path, tab.server)
+        typed, type_into = [], restart.terminal.type_into
+        monkeypatch.setattr(restart.terminal, "type_into",
+                            lambda location, text, enter=True: typed.append(text) or type_into(location, text, enter))
+        reads_ansi_quotes = subprocess.run([shell, "-c", "echo $BASH_VERSION$ZSH_VERSION"], capture_output=True,
+                                           text=True).stdout.strip() != ""
+    with when(f"its resume line is typed there {tries} times, each right after its Ctrl-C, as a restart types it"):
+        got = []
+        for attempt in range(tries):
+            out = tmp_path / f"prompt-{attempt}"
+            result = run.type_resume(tab.row(), f"printf %s {shlex.quote(prompt)} > {out}.part && mv {out}.part {out}")
+            got.append((result, written(out)))
+    with then("the shell runs every line, and each one gives back the prompt byte for byte"):
+        assert got == [(True, prompt)] * tries, [(result, text and len(text)) for result, text in got]
+    with and_("bash and zsh get the line breaks as $'\\n', so what is typed is one line with no raw line break in it"):
+        assert all(("\n" not in text) == reads_ansi_quotes for text in typed), typed[0]
 
 
 def test_nothing_is_typed_when_the_programs_in_the_tab_can_not_be_read(monkeypatch, tmp_path):
