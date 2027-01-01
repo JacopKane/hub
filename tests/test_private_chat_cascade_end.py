@@ -4,7 +4,7 @@ Every chat started from inside a private chat is private too. When the launcher 
 and removes each background chat that chat or its children started (`claude stop <short>`, then `claude rm
 <short>`), and only then deletes the first chat's files. A worktree such a chat ran in is unlocked and removed with
 its branch only when it is clean and its branch holds no commit that is on no other branch or remote. Every other
-worktree stays with its lock, and sam is told which one and why. The fake claude (tests/fakes/claude_listing.py with
+worktree stays with its lock, and sam is told which one and why. The fake claude (evals/fakes/claude_listing.py with
 HUB_FAKE_BG=1, and tests/fakes/claude_chat.py) is the only stand-in. A watching `claude` first on PATH notes each
 call with the first chat's record state at that moment, then runs the fake. GARDEN is the private chat started
 with the launcher. Every name and site is made up.

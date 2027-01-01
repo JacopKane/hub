@@ -30,7 +30,7 @@ import time
 import pytest
 
 from chats import SESSIONS
-from conftest import FIXTURES, REPO, load_fixture
+from conftest import EVAL_FAKES, REPO, load_fixture
 from steps import and_, given, then, when
 from tmux_servers import server_name
 
@@ -71,7 +71,7 @@ class World:
             shutil.copy(os.path.join(FAKES, "os_tools.py"), os.path.join(tool_bin, name))
             os.chmod(os.path.join(tool_bin, name), 0o755)
         replay_bin = os.path.join(home.root, "replay-bin")
-        shutil.copy(os.path.join(FIXTURES, "claude_replay.py"), os.path.join(replay_bin, "claude-replay"))
+        shutil.copy(os.path.join(EVAL_FAKES, "claude_replay.py"), os.path.join(replay_bin, "claude-replay"))
         shutil.copy(os.path.join(FAKES, "claude_restart.py"), os.path.join(replay_bin, "claude"))
         os.chmod(os.path.join(replay_bin, "claude"), 0o755)
         with open(os.path.join(self.chats, "session_start.json"), "w") as handle:

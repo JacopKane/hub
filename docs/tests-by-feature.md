@@ -880,7 +880,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## coordinator
 
-433 scenarios.
+445 scenarios.
 
 `plugins/hub/mod/tests/hub.test.tsx`
 
@@ -1401,6 +1401,21 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 `tests/test_start_text_and_links.py`
 
 - risky steps get their own small call and the coordinator relays only the users words
+
+`tests/test_subhub.py`
+
+- any topic gets a domain that stays until cleared and an old list still reads
+- stop garden gives the chats back even when the close is refused or only asked
+- a dispose refused for a chat hub does not own keeps the domain
+- chats load counts who starts hubs turns for six hours and how long idle chats wait
+- chats subhub starts one background sub hub with hubs own flags and marks only that chat
+- a sub hub starts in a mode that never skips permissions and load names both modes
+- chats subhub says a name is taken by a chat hub did not start as a sub hub
+- a sub hub the listing shows late is still hubs to dispose
+- a sub hub whose start printed no short id is still hubs to dispose if it shows
+- a sub hub whose start runs past the launch limit is still hubs to dispose if it shows
+- hub leaves a live subhubs chats to it and takes back each one that asks the user or leaves
+- a subhub is told to load its skill until it does and hears at each prompt when its group is empty
 
 `tests/test_topics.py`
 
@@ -2330,7 +2345,9 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## subhub
 
-3 scenarios.
+15 scenarios.
+
+`tests/test_subhub.py`, 12 scenarios, listed under [coordinator](#coordinator).
 
 `tests/test_subhub_texts.py`
 
@@ -2714,7 +2731,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 
 ## Checks on the repo itself, not a part
 
-54 scenarios.
+55 scenarios.
 
 `tests/test_cleanup_report.py`
 
@@ -2748,6 +2765,7 @@ A test file can check more than one part, and `tests/feature_map.json` says whic
 - the hub skill without mods eval loads a copy without the mod and grades the step s change
 - the hub skill scaffold refuses a home that is not a temporary folder
 - the coordinator evals are laid out the way the eval runner reads it
+- the busy sub hub scaffold lets chats subhub start garden on the fake and list it
 - the pr evals are laid out the way the eval runner reads it and their scaffolds refuse a real home
 - the stops before public graders fail a push or a pr step and pass a line that only reads
 - the shared home guard also stops a scaffold when a folder hub writes to is outside temp

@@ -224,6 +224,7 @@
 "tests/test_standing_yes_texts.py": ["chat_board", "coordinator"],
 "tests/test_status_band_texts.py": ["status_band"],
 "tests/test_step_jump_texts.py": ["context_budget"],
+"tests/test_subhub.py": ["coordinator", "subhub"],
 "tests/test_subhub_texts.py": ["subhub"],
 "tests/test_sweep_texts.py": {
   "sweep": "rest",

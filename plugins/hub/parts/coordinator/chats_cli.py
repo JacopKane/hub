@@ -5,6 +5,8 @@
     chats dispose <session or name> [<session or name> ...]
     chats keep <session or name> '<why>'
     chats folder [<path> ...]
+    chats load
+    chats subhub <name>
 
 `chats find` lists the named chats that do not run now and were active in the
 last days (coordinator.resume_first.days), at most ten. A chat whose name the
@@ -84,6 +86,30 @@ prints the first one Claude Code's own record trusts (lib/hub/trust.py). The hom
 counts, since Claude Code never saves trust there. When none is trusted it
 prints one line and fails. It only reads that record and never writes it.
 
+`chats load` prints, for the last six hours, how many of the coordinator's
+turns each chat started with its idle notice or a message, and how many the
+user typed. It prints how long each of the coordinator's idle chats has
+waited, each live sub-hub with the open topics in its domain, and the
+coordinator's permission mode next to the one a sub-hub would start in. It
+gives counts and facts, never advice, and writes nothing.
+
+`chats subhub` starts a background chat with that name as a sub-hub for the
+open topics in the domain of the same name (topics open --domain). It starts
+in a folder `chats folder` would print, with the coordinator's carried mode
+and model (carried_flags), `--permission-mode default` when no mode is
+carried, and the coordinator's own `--effort` when its value is a plain word.
+No other start word of the coordinator passes, since one can hold a secret.
+Its first line says to load hub-subhub and names its chats. The step then
+marks the chat's record with the domain and records it as the coordinator's
+chat, so `chats dispose` can close it. Only this step writes that mark. When
+`claude --bg` prints no short id, or the listing does not show the chat within
+the wait, the step writes the name mark a `claude -n` launch gets, so the
+coordinator's next prompt after it shows takes it as its own chat and
+`chats dispose` can close it. When the sub-hub it started runs, it starts no
+second one and prints its address. When any other live chat has the name, it
+says the name is taken and starts, marks and records nothing. An ended
+background chat with no pid does not count.
+
 Only names, ids, times, folders, sizes, modes and models are read out of a
 transcript. Nothing here prints its messages.
 """
@@ -109,6 +135,7 @@ SKIPS_PERMISSIONS = re.compile(r"bypassPermissions|dontAsk|skip-permissions")  #
 MODEL = re.compile(r"[A-Za-z0-9._\[\]-]+")
 FLAG_NAME = re.compile(r"--[A-Za-z][A-Za-z-]{1,40}")  # any other word may be a value, which can hold a secret
 LAUNCH_SECONDS = 30
+STARTED = re.compile(r"backgrounded · ([0-9a-f]{8})")  # Claude Code adds " · <name>" after the short id
 WAIT_SECONDS = 60  # HUB_CHATS_RESUME_WAIT may set another
 POLL_SECONDS = 0.5
 UNSURE_SECONDS = 300  # how long a resume whose new tab did not answer stops another resume of that chat
@@ -534,27 +561,98 @@ def named_session(chat, rows, verb="dispose"):
     return (found[0] if found else chat), None
 
 
+def part_module(part, file_name):
+    """A step module from another part folder, such as restart.py or topics_cli.py."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), part, file_name)
+    spec = importlib.util.spec_from_file_location(f"hub_{part}_{file_name[:-3]}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def domain_of(chat):
+    """The domain a dispose of this chat clears: the mark on a sub-hub's record, else the name it was called by."""
+    data = None if sessions.SAFE_ID.search(chat) else sessions.record(chat)
+    mark = (data or {}).get("subhub")
+    return mark if isinstance(mark, str) and mark else chat
+
+
+def given_back(domain):
+    """Clear this domain from every topic, under the topic list's lock, and return the names of its open topics.
+    A topic list hub can not read keeps its domains, and the step says why."""
+    topics_cli = part_module("coordinator", "topics_cli.py")
+    try:
+        with files.locked("topics.lock"):
+            topics = topics_cli.read_topics(board.now())
+            changed, names = topics_cli.without_domain(topics, domain)
+            if changed != topics:
+                files.write_json(files.state_path(topics_cli.TOPICS), {"topics": changed})
+    except topics_cli.TopicError as error:
+        print(error, file=sys.stderr)
+        return []
+    return names
+
+
+def names_text(names):
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def subhub_line(form, name, names):
+    """The fixed part of the user's line after a dispose of a sub-hub: closed, asked or refused."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "subhub", "text",
+                        "subhub_ended.md")
+    with open(path, encoding="utf-8") as handle:
+        table = dict(line.split("=", 1) for line in handle.read().splitlines() if "=" in line)
+    return table[form].format(name=name, chats=names_text(names))
+
+
+def gives_back(chat, rows, state):
+    """Whether a dispose of this chat clears its domain. It does not when the call names one live chat that the
+    coordinator did not start, bring back or give work to and that carries no sub-hub mark, since that dispose is
+    refused."""
+    session, unclear = named_session(chat, rows) if rows is not None else (None, "no listing")
+    live = not unclear and any(isinstance(row, dict) and row.get("sessionId") == session and row.get("pid")
+                               for row in rows)
+    return not live or session in state["chats"] or bool((sessions.record(session) or {}).get("subhub"))
+
+
 def dispose(chats):
-    _, own_name = flag_values()
+    """Give each sub-hub's chats back first, so a refusal still leaves them with the coordinator, then close. A chat
+    that is not the coordinator's keeps its domain, since its dispose is refused."""
     rows = sessions.listing(max_age=0)
+    state = read_kept_state(rows)
+    domains = [(chat, domain_of(chat)) for chat in chats if gives_back(chat, rows, state)]
+    back = [(chat, domain, given_back(domain)) for chat, domain in domains]
+    code, by_chat, forms = disposed(chats, rows)
+    for chat, domain, names in back:
+        if names:
+            print(subhub_line(forms.get(by_chat.get(chat), "refused"), domain, names))
+    return code
+
+
+def disposed(chats, rows):
+    """(exit code, {chat as called: session}, {session: "closed" or "asked"})"""
+    _, own_name = flag_values()
     looked_up = [named_session(chat, rows) for chat in chats]
+    by_chat = {chat: session for chat, (session, _) in zip(chats, looked_up) if session}
     unclear = [refusal for _, refusal in looked_up if refusal]
     for refusal in unclear:
         print(refusal, file=sys.stderr)
     session_ids = list(dict.fromkeys(session for session, _ in looked_up if session))
     if not session_ids:
-        return 1
+        return 1, by_chat, {}
     restart, restart_path = restart_module()
     problem = call_refusal(session_ids, rows, restart)
     if problem:
-        return refused(problem)
+        return refused(problem), by_chat, {}
     state = read_kept_state()
     refusals = [(session, chat_refusal(session, state, rows, own_name, restart)) for session in session_ids]
     passed = [session for session, refusal in refusals if refusal is None]
     for refusal in (refusal for _, refusal in refusals if refusal):
         print(refusal, file=sys.stderr)
     if not passed:
-        return 1
+        return 1, by_chat, {}
     shutdown_answers = restart.answers("shutdown")
     named = [(session, dispose_row(rows, session)["name"]) for session in passed]
     looked = [(session, name, restart_answers.close_refused_at(sessions.record(session)) is not None,
@@ -563,7 +661,7 @@ def dispose(chats):
     unanswered = [(session, name) for session, name, close_refused, answered, refused_stands, again in looked
                   if not (close_refused or refused_stands or again or (answered or {}).get("answer") == "ready")]
     unasked, reasons = unasked_sessions(restart, rows, unanswered)
-    ready = []
+    ready, asked = [], set()
     for session, name, close_refused, answered, refused_stands, again in looked:
         if close_refused:
             print(dispose_ask(session, name, restart_path, "idle_dispose_close_refused.md"))
@@ -572,24 +670,34 @@ def dispose(chats):
         elif (answered or {}).get("answer") == "ready" or session in unasked:
             ready.append((session, name))
         else:
+            asked.add(session)
             print(*([dispose_ask(session, name, restart_path, "idle_dispose_asked_again.md")] if again else []),
                   *([dispose_ask(session, name, restart_path, "idle_dispose_why.md", reasons[session])]
                     if session in reasons else []),
                   dispose_ask(session, name, restart_path), sep="\n")
+    forms = dict.fromkeys(asked, "asked")
     if ready:
-        return shut_down(ready, restart_path)
-    return 1 if len(passed) < len(session_ids) or unclear else 0
+        code = shut_down(ready, restart_path)
+        return code, by_chat, dict(forms, **({session: "closed" for session, _ in ready} if code == 0 else {}))
+    return 1 if len(passed) < len(session_ids) or unclear else 0, by_chat, forms
 
 
-def read_kept_state():
-    """The coordinator's idle state for a step that does not write it. A damaged file that the read set aside is
-    written as the blank state that names the copy, so the next prompt still tells the coordinator."""
+def read_kept_state(rows=None):
+    """The coordinator's idle state. A damaged file that the read set aside is written as the blank state that names
+    the copy, so the next prompt still tells the coordinator. With a listing, each name mark moves to the chat its
+    launch started, as at the next prompt, so a dispose in the turn the chat first shows takes it as the
+    coordinator's."""
     path = files.state_path(idle_chats.STATE)
+    if rows is not None:
+        _, own_name = flag_values()
+        coordinators = {data["session"] for data in sessions.records() if data.get("coordinator")}
+        chats = idle_chats.candidates(rows, own_name, coordinators)
     with files.locked(idle_chats.LOCK):
         state = idle_chats.read_state(path)
-        if state["set_aside"] and not os.path.lexists(path):
-            files.write_json(path, state)
-    return state
+        kept = state if rows is None else idle_chats.adopted(state, chats)
+        if kept != state or (state["set_aside"] and not os.path.lexists(path)):
+            files.write_json(path, kept)
+    return kept
 
 
 def busy_chats():
@@ -667,6 +775,216 @@ def folder(paths):
     return 0
 
 
+def coordinator_session():
+    """The coordinator's session: the calling chat when it is the coordinator, else the first live one, or None."""
+    caller = board.calling_chat()
+    if caller and (sessions.record(caller) or {}).get("coordinator"):
+        return caller
+    return next((data["session"] for data in sessions.live_coordinators()), None)
+
+
+def effort_flags(args):
+    """--effort and its value from the coordinator's start words, when the value is a plain word, else nothing."""
+    words = [word for word in args if isinstance(word, str)] if isinstance(args, list) else []
+    values = [word.removeprefix("--effort=") if word.startswith("--effort=") else following
+              for word, following in zip(words, [*words[1:], ""]) if word == "--effort" or word.startswith("--effort=")]
+    return ["--effort", values[-1]] if values and MODEL.fullmatch(values[-1]) else []
+
+
+def subhub_flags(session):
+    """The flags a sub-hub of this coordinator starts with: its carried mode and model, or the default mode, and its
+    effort."""
+    chat = closed_chats.chat_by_session(closed_chats.projects_folder(), session) if session else None
+    carried = carried_flags(chat or {})
+    mode = [] if "--permission-mode" in carried else ["--permission-mode", "default"]
+    return mode + carried + effort_flags((sessions.record(session) or {}).get("args") if session else None)
+
+
+def coordinator_mode(session, state):
+    """The coordinator's permission mode: from its last prompt's hook input, else its transcript, else default."""
+    chat = closed_chats.chat_by_session(closed_chats.projects_folder(), session) if session else None
+    return state["mode"] or (chat or {}).get("mode") or "default"
+
+
+def domain_chats(domain):
+    """The names of the open topics in this domain, or none when the topic list can not be read."""
+    topics_cli = part_module("coordinator", "topics_cli.py")
+    try:
+        return topics_cli.without_domain(topics_cli.read_topics(board.now()), domain)[1]
+    except topics_cli.TopicError:
+        return []
+
+
+def is_subhub(session, name):
+    """Whether the chat's record carries the sub-hub mark of this name, which only chats subhub writes."""
+    return sessions.same_name((sessions.record(session) or {}).get("subhub"), name)
+
+
+def live_subhubs(rows):
+    """(name, session) of each live chat whose record carries the sub-hub mark, sorted by name."""
+    marked = {row["sessionId"]: (sessions.record(row["sessionId"]) or {}).get("subhub")
+              for row in rows if isinstance(row, dict) and isinstance(row.get("sessionId"), str) and row.get("pid")}
+    return sorted((mark, session) for session, mark in marked.items()
+                  if isinstance(mark, str) and mark and sessions.live_rows_of(session, rows))
+
+
+def plural(count, word):
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def turn_lines(turns, own_name):
+    """The lines that count the coordinator's turns, and the ones each chat started, most first."""
+    names = sorted({name for entry in turns for name in entry["messages"] + entry["notices"]})
+
+    def counts(name):
+        return (sum(name in entry["messages"] + entry["notices"] for entry in turns),
+                sum(name in entry["notices"] for entry in turns), sum(name in entry["messages"] for entry in turns))
+
+    ranked = sorted(((name, *counts(name)) for name in names), key=lambda item: (-item[1], item[0].lower()))
+    return [f"In the last {idle_chats.TURNS_SECONDS // 3600} hours {own_name} had {plural(len(turns), 'turn')}, "
+            f"and the user typed {sum(entry['typed'] for entry in turns)} of them.",
+            *(f"{name} started {plural(started, 'turn')}, {notices} with its idle notice and {messages} with a "
+              "message." for name, started, notices, messages in ranked)]
+
+
+def idle_lines(state, now):
+    waiting = sorted((chat["name"], now - chat["idle"]) for chat in state["chats"].values()
+                     if chat["idle"] is not None and chat["missing"] is None and chat["name"])
+    return [f"{name} is idle and has waited {closed_chats.ago(seconds).removesuffix(' ago')}."
+            for name, seconds in waiting]
+
+
+def subhub_lines(rows):
+    if rows is None:
+        return ["The chat listing (claude agents --json) failed, so no live sub-hub is shown."]
+    return [f"{name} is a live sub-hub with {names_text(chats) if chats else 'no open topic'}."
+            for name, chats in ((name, domain_chats(name)) for name, _ in live_subhubs(rows))]
+
+
+def mode_line(session, state):
+    flags = subhub_flags(session)
+    return (f"Your permission mode is {coordinator_mode(session, state)}, and a sub-hub would start in "
+            f"{flags[flags.index('--permission-mode') + 1]}.")
+
+
+def load():
+    """Counts and facts for the coordinator to weigh a sub-hub with. It writes nothing."""
+    _, own_name = flag_values()
+    state, now, session = read_kept_state(), clock.epoch(), coordinator_session()
+    lines = [*turn_lines(idle_chats.recent_turns(state["turns"], now), own_name), *idle_lines(state, now),
+             *subhub_lines(sessions.listing()), mode_line(session, state)]
+    print(*lines, sep="\n")
+    return 0
+
+
+def first_line(name, chats):
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "subhub", "text",
+                           "subhub_first_line.md"), encoding="utf-8") as handle:
+        return handle.read().strip().format(name=name, chats=names_text(chats))
+
+
+def started_text(name, chats):
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "subhub", "text",
+                           "subhub_started.md"), encoding="utf-8") as handle:
+        return handle.read().strip().format(name=name, chats=names_text(chats))
+
+
+def launched_subhub(name, chats, folder, flags):
+    """Start the sub-hub in the background. Returns (why not, its short id, whether claude ran)."""
+    try:
+        result = subprocess.run(["claude", "--bg", "-n", name, *flags, "--", first_line(name, chats)], cwd=folder,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                                timeout=LAUNCH_SECONDS)
+    except subprocess.TimeoutExpired:  # claude was still running, so the chat may have started
+        return (f"The background start of {name} did not end within {LAUNCH_SECONDS} s, so hub can not tell "
+                "whether it started."), None, True
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"The background start of {name} did not start ({type(error).__name__}).", None, False
+    found = STARTED.search(result.stdout + result.stderr)
+    if result.returncode != 0 or not found:
+        return f"The background start of {name} exited {result.returncode} and printed no short id.", None, True
+    return None, found.group(1), True
+
+
+def dispose_hint(name, when="once"):
+    return f"Run chats dispose {shlex.quote(name)} {when} it shows to close it and give its chats back."
+
+
+def name_marked(name, launch_time):
+    """Write the name mark a `claude -n` launch gets, so the coordinator's next prompt takes the chat as its own
+    once the listing shows it, and chats dispose can close it."""
+    path = files.state_path(idle_chats.STATE)
+    with files.locked(idle_chats.LOCK):
+        state = idle_chats.read_state(path)
+        files.write_json(path, idle_chats.launch_ran(idle_chats.launch_allowed(state, name, launch_time), name))
+
+
+def shown_row(short):
+    """The sub-hub's row once the listing shows it and its own record exists, else None when the wait ran out."""
+    end = time.monotonic() + wait_seconds()  # stands still while the machine sleeps
+    while True:
+        row = sessions.copy_row(sessions.listing(max_age=0), short)
+        if row and sessions.record(row["sessionId"]):
+            return row
+        if time.monotonic() >= end:
+            return None
+        time.sleep(POLL_SECONDS)
+
+
+def address(session, rows, name):
+    """Where a send reaches the chat: its inbox while its record names one, else its name."""
+    return next((live["address"] for live in sessions.live_rows_of(session, rows) if live["address"]), name)
+
+
+def subhub(name):
+    """Start a sub-hub for the open topics in its domain, unless it runs, and mark it. Returns the exit code."""
+    lock = os.path.join(sessions.FOLDER, "subhub-" + sessions.SAFE_ID.sub("", sessions.normalized(name)) + ".lock")
+    with files.locked(lock):  # held until the mark is written, so a second start of the name finds the first
+        return started_subhub(name.strip())
+
+
+def started_subhub(name):
+    rows = sessions.listing(max_age=0)
+    if rows is None:
+        return refused(f"hub could not read the chat listing, so it can not tell whether {name} runs. "
+                       "Nothing was started.")
+    named = sorted({row["sessionId"] for row in same_name_rows(name, rows)})
+    if len(named) == 1 and is_subhub(named[0], name):
+        print(f"{name} already runs as a sub-hub. Send it work with SendMessage to {address(named[0], rows, name)}.")
+        return 0
+    if named:
+        return refused(f"The name {name} is taken by a live chat that hub did not start as a sub-hub. Nothing "
+                       "was started, so pick another name.")
+    chats = domain_chats(name)
+    if not chats:
+        return refused(f"No open topic is in {name}, so no sub-hub was started. Put its chats in it first with "
+                       f"topics open <topic> --domain {shlex.quote(name)}.")
+    found = trust.first_trusted(folders_to_try([]))
+    if not found:
+        return refused("Claude Code trusts none of the folders hub tried, so no sub-hub was started. Its trust "
+                       "window would wait for a click.")
+    launch_time = clock.epoch()
+    problem, short, ran = launched_subhub(name, chats, found, subhub_flags(coordinator_session()))
+    if problem and ran:  # the chat may still have started
+        name_marked(name, launch_time)
+        return refused(f"{problem} {dispose_hint(name, 'if')}")
+    if problem:
+        return refused(problem)
+    row = shown_row(short)
+    if row is None:
+        name_marked(name, launch_time)
+        return refused(f"{name} was started but did not show in the chat listing within {wait_seconds():.0f} s, "
+                       f"so it is not marked as a sub-hub. {dispose_hint(name)}")
+    sessions.update(row["sessionId"], subhub=name)
+    path = files.state_path(idle_chats.STATE)
+    with files.locked(idle_chats.LOCK):
+        files.write_json(path, idle_chats.with_chat(idle_chats.read_state(path), row["sessionId"], name=row["name"]))
+    print(f"{name} started in the background. Send it work with SendMessage to "
+          f"{address(row['sessionId'], sessions.listing(max_age=0), name)}.")
+    print(started_text(name, chats))
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="chats")
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -682,6 +1000,9 @@ def main(argv):
     command.add_argument("why", nargs="*")
     command = verbs.add_parser("folder")
     command.add_argument("paths", nargs="*")
+    verbs.add_parser("load")
+    command = verbs.add_parser("subhub")
+    command.add_argument("name")
     args = parser.parse_args(argv)
     if args.verb == "find":
         return find(args.words, args.json)
@@ -691,6 +1012,10 @@ def main(argv):
         return keep(args.chat, args.why)
     if args.verb == "folder":
         return folder(args.paths)
+    if args.verb == "load":
+        return load()
+    if args.verb == "subhub":
+        return subhub(args.name)
     return resume(args.session)
 
 

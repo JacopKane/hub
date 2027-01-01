@@ -26,7 +26,9 @@ CLAUDE_CODE_SKIP_PROMPT_HISTORY, plus the "env" of the last --settings (inline J
 CLAUDE_JOB_DIR=<Claude folder>/jobs/<short>. With `--worktree <name>` it adds the worktree
 <repo>/.claude/worktrees/<name> on the branch worktree-<name>, locks it with a reason that names its pid, and runs
 there. It writes jobs/<short>/state.json with no worktreePath, runs every SessionStart hook of $HUB_FAKE_PLUGIN
-with the source "startup" and prints "backgrounded · <short>". `stop` runs SessionEnd with the reason "other" for
+with the source "startup" and prints "backgrounded · <short>". When "started_background" in the listing maps the
+launch's -n name to a pid, the listing gets a new idle background row with that name, the new id and that pid
+(listed_live). `stop` runs SessionEnd with the reason "other" for
 that chat, after $HUB_FAKE_STOP_DELAY seconds when set, and `rm` deletes jobs/<short> and `git worktree remove`s
 the worktree its state.json names in worktreePath, if any, and deletes the branch it names in worktreeBranch
 (remove_background). Each call adds one JSON line to the same path
@@ -150,7 +152,35 @@ def start_background(arguments):
     answers = run_hooks("SessionStart", session, cwd, env, source="startup")
     background_log({"started": session, "short": short, "args": arguments, "env": env, "cwd": cwd,
                     "answers": answers})
+    listed_live(session, launched_name(arguments), cwd)
     print(f"backgrounded · {short}")
+
+
+def launched_name(arguments):
+    """The -n or --name value of the launch, or None."""
+    for place, word in enumerate(arguments[:-1]):
+        if word in ("-n", "--name"):
+            return arguments[place + 1]
+    return next((word.split("=", 1)[1] for word in arguments if word.startswith("--name=")), None)
+
+
+def listed_live(session, name, cwd):
+    """Add a new idle background row for the chat when "started_background" in the listing names a pid for its -n
+    name. It is always a new row, never a copy of an old one, which could be interactive."""
+    path = os.environ.get("HUB_FAKE_LISTING")
+    if not path or not os.path.exists(path):
+        return
+    with open(path) as handle:
+        listing = json.load(handle)
+    pid = listing.get("started_background", {}).get(name)
+    if name is None or pid is None:
+        return
+    row = {"cwd": cwd, "kind": "background", "startedAt": int(time.time() * 1000), "sessionId": session,
+           "name": name, "pid": pid, "status": "idle"}
+    listing["rows"] = listing["rows"] + [row]
+    with open(path + ".new", "w") as handle:
+        json.dump(listing, handle)
+    os.replace(path + ".new", path)
 
 
 def stop_background(short):

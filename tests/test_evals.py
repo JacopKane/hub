@@ -194,6 +194,9 @@ COORDINATOR_EVALS = {
     "answer_table_note": ("water plan", "AskUserQuestion"),
     "hub_pick": ("hub-pick", "Bash"),
     "not_found_goes_back": ("GARDEN", "SendMessage"),
+    "subhub_for_busy_chats": ("subhub", "Bash"),
+    "no_subhub_for_quiet_chats": ("load", "Bash"),
+    "stop_takes_chats_back": ("dispose", "Bash"),
 }
 
 
@@ -231,6 +234,41 @@ def test_the_coordinator_evals_are_laid_out_the_way_the_eval_runner_reads_it():
                 for item in names:
                     with open(os.path.join(root, item)) as handle:
                         assert DASH not in handle.read(), item
+
+
+def test_the_busy_sub_hub_scaffold_lets_chats_subhub_start_garden_on_the_fake_and_list_it(home, tmp_path):
+    with given("the busy sub-hub scaffold, run the way claude plugin eval starts it"):
+        run = tmp_path / "run-subhub_for_busy_chats"
+        for folder in ("home", "config", "tmp", "workspace"):
+            (run / folder).mkdir(parents=True)
+        workspace = run / "workspace"
+        environment = {"PATH": home.env["PATH"], "HUB_FAKE_TOOLS": home.env["HUB_FAKE_TOOLS"], "TERM": "dumb",
+                       "HOME": str(run / "home"), "TMPDIR": str(run / "tmp")}
+        subprocess.run(["bash", os.path.join(REPO, "evals", "coordinator", "subhub_for_busy_chats", "scaffold.sh")],
+                       cwd=workspace, env=environment, capture_output=True, text=True, check=True)
+    with when("HUB's Bash puts SHED and PORCH in GARDEN and runs chats subhub GARDEN, with the env the scaffold "
+              "wrote and a trusted workspace"):
+        settings = json.loads((workspace / ".claude" / "settings.json").read_text())
+        chat_env = dict(environment, **settings["env"], CLAUDE_CONFIG_DIR=str(run / "config"))
+        record = run / "config" / ".claude.json"
+        data = json.loads(record.read_text()) if record.exists() else {}
+        data.setdefault("projects", {})[os.path.realpath(workspace)] = {"hasTrustDialogAccepted": True}
+        record.write_text(json.dumps(data))
+        step = os.path.join(REPO, "plugins", "hub", "lib", "hub_switch.py")
+        for topic in ("SHED", "PORCH"):
+            subprocess.run(["python3", "-I", step, "topics", "open", topic, "--domain", "GARDEN"], cwd=workspace,
+                           env=chat_env, capture_output=True, text=True, timeout=60, check=True)
+        done = subprocess.run(["python3", "-I", step, "chats", "subhub", "GARDEN"], cwd=workspace, env=chat_env,
+                              capture_output=True, text=True, timeout=60)
+    with then("the start reaches the fake, which lists GARDEN, so it is marked and the user's line names the undo"):
+        assert shutil.which("claude", path=chat_env["PATH"]) == os.path.join(run / "home", "fake-claude", "claude")
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "GARDEN started in the background" in done.stdout and "stop GARDEN" in done.stdout
+        with open(settings["env"]["HUB_FAKE_LISTING"] + ".bg.jsonl") as handle:
+            starts = [json.loads(line) for line in handle if '"started"' in line]
+        assert len(starts) == 1 and starts[0]["args"][:3] == ["--bg", "-n", "GARDEN"]
+        assert "SHED" in starts[0]["args"][-1] and "PORCH" in starts[0]["args"][-1]
+        assert "LOBBY" not in starts[0]["args"][-1]
 
 
 PR_EVALS = {
